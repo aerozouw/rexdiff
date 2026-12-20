@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rexdiff"
+version = "0.1.0"
+description = "Find where a statically recompiled Xbox 360 build stops behaving like its reference"
+readme = "README.md"
+license = { text = "BSD-3-Clause" }
+requires-python = ">=3.8"
+keywords = ["xbox360", "recompilation", "rexglue", "xenonrecomp", "xenia", "debugging", "trace"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development :: Debuggers",
+  "Environment :: Console",
+]
+
+[project.urls]
+Homepage = "https://github.com/aerozouw/rexdiff"
+
+[project.scripts]
+rexdiff = "rexdiff.cli:main"
+
+[tool.setuptools]
+packages = ["rexdiff"]

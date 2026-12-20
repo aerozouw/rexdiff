@@ -1,0 +1,11 @@
+// Shape of a ReXGlue <project>_init.cpp, used as a symbol source in tests.
+const PPCFuncMapping fake_kFuncMappings[] = {
+	{ 0x82000100, GameMain },
+	{ 0x82000200, sub_82000200 },
+	{ 0x82000300, sub_82000300 },
+	{ 0x82000400, sub_82000400 },
+	{ 0x82000500, sub_82000500 },
+	{ 0x82000600, sub_82000600 },
+	{ 0x82000700, sub_82000700 },
+	{ 0, nullptr }
+};
