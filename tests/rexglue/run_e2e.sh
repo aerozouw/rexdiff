@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# End-to-end test of rexdiff against real ReXGlue output, with no game content:
+#   probe.c --xsdk--> default.xex --rexglue codegen--> C++ --clang + rexdiff--> native program,
+# run twice (normal, then with diverge.txt), then rexdiff seq/cov/info/tail on the two runs.
+#
+# Usage: run_e2e.sh <work-dir>
+# Environment:
+#   XSDK          xsdk checkout with build/libxsdk.a built
+#   XSDK_GCC      toolchain prefix (bin/powerpc-xsdk-elf-gcc inside)
+#   REXGLUE       ReXGlue install prefix (bin/rexglue inside)
+#   REXDIFF       rexdiff checkout (default: this repository)
+set -euo pipefail
+
+work="$(mkdir -p "${1:?usage: $0 <work-dir>}" && cd "$1" && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+rexdiff="${REXDIFF:-$(cd "$here/../.." && pwd)}"
+xsdk="${XSDK:?set XSDK}"
+tc="${XSDK_GCC:?set XSDK_GCC}/bin/powerpc-xsdk-elf-"
+rexglue="${REXGLUE:?set REXGLUE}"
+export PATH="$rexglue/bin:$PATH"
+export PYTHONPATH="$rexdiff${PYTHONPATH:+:$PYTHONPATH}"
+
+step() { echo; echo "== $*"; }
+
+step "1. probe title -> default.xex"
+mkdir -p "$work/xex"
+"${tc}gcc" -mcpu=cell -fno-pic -std=gnu17 -O2 -g -Wall -Wextra -Werror -I"$xsdk/include" \
+  -c "$here/probe.c" -o "$work/xex/probe.o"
+"${tc}gcc" -static -nostdlib -T "$xsdk/src/xsdk.ld" -o "$work/xex/probe.elf" "$work/xex/probe.o" \
+  -Wl,--start-group -lstdc++ "$xsdk/build/libxsdk.a" -lc -lm -lgcc -Wl,--end-group
+python3 "$xsdk/tools/elf2xex.py" --title-name "rexdiff probe" "$work/xex/probe.elf" "$work/xex/default.xex"
+ls -la "$work/xex/default.xex"
+
+step "2. ReXGlue project"
+proj="$work/probe"
+rm -rf "$proj"
+rexglue init --project-name probe --project-root "$proj"
+mkdir -p "$proj/assets"
+cp "$work/xex/default.xex" "$proj/assets/default.xex"
+python3 "$here/functions_from_elf.py" "${tc}nm" "$work/xex/probe.elf" >> "$proj/probe_manifest.toml"
+cat >> "$proj/CMakeLists.txt" <<EOF
+
+# rexdiff end-to-end test
+include("$rexdiff/cmake/rexdiff.cmake")
+rexdiff_enable(probe_recompiled)
+EOF
+grep -c ' = { size' "$proj/probe_manifest.toml"
+
+step "3. codegen + build (Release)"
+cd "$proj"
+cmake --preset linux-amd64 -DCMAKE_PREFIX_PATH="$rexglue" 2>&1 | tail -5
+cmake --build out/build/linux-amd64 --config Release 2>&1 | tail -20
+exe=$(find out/build/linux-amd64 -type f -name probe -perm -u+x | head -1)
+gen=$(dirname "$(find . -name 'probe_init.cpp' -not -path './out/*' | head -1)")
+echo "program: $exe"
+echo "codegen: $gen ($(ls "$gen" | wc -l) files)"
+
+run() { # run <name> <seq-mode>
+  local out="$work/runs/$1"
+  rm -rf "$out"
+  mkdir -p "$out"
+  echo "-- run $1 (REXDIFF_SEQ=$2)"
+  set +e
+  REXDIFF_OUT="$out" REXDIFF_SEQ="$2" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+    timeout 180 "$exe" --title.game_root=assets --gpu.driver=null --ui.sdl.video_driver=dummy \
+    --kernel.headless=true > "$out.log" 2>&1
+  local rc=$?
+  set -e
+  echo "   exit code $rc"
+  grep -a 'probe:' "$out.log" | head -5 || true
+  tail -5 "$out.log"
+  ls "$out"
+}
+
+step "4. run normal, then diverged"
+rm -f assets/diverge.txt
+run good head
+touch assets/diverge.txt
+run broken head
+run broken-tail tail
+rm -f assets/diverge.txt
+
+step "5. rexdiff"
+cd "$work"
+mkdir -p reports
+python3 -m rexdiff info runs/good -s "$proj/$gen" --top 200 | tee reports/info.txt
+python3 -m rexdiff tail runs/broken-tail -s "$proj/$gen" -n 8 | tee reports/tail.txt
+python3 -m rexdiff cov runs/good runs/broken -s "$proj/$gen" --html reports/cov.html | tee reports/cov.txt
+set +e
+python3 -m rexdiff seq runs/good runs/broken -s "$proj/$gen" --fail-on-divergence \
+  --html reports/seq.html --json reports/seq.json | tee reports/seq.txt
+seq_rc=${PIPESTATUS[0]}
+set -e
+
+step "6. checks"
+fail=0
+check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; fail=1; fi; }
+check "good run recorded calls"          "grep -q 'guest_probe_worker\|guest_main' reports/info.txt"
+check "seq exits 1 on divergence"        "[ $seq_rc -eq 1 ]"
+check "seq names the diverged path"      "grep -q 'guest_probe_path_diverged' reports/seq.txt"
+check "cov lists the extra function"     "grep -q 'guest_probe_path_diverged' reports/cov.txt"
+check "worker threads were traced"       "grep -q 'guest_probe_worker' reports/info.txt"
+check "html report written"              "[ -s reports/seq.html ]"
+exit $fail

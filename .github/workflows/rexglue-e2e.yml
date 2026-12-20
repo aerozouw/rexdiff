@@ -1,0 +1,170 @@
+# End-to-end test against real ReXGlue output, with no game content (tests/rexglue/run_e2e.sh):
+# a small xsdk homebrew title -> ReXGlue v0.15.0 codegen -> native Linux build with rexdiff ->
+# two runs (normal, diverged) -> rexdiff must find the divergence.
+#
+# The xsdk cross toolchain and the ReXGlue SDK are slow to build, so each has its own job and cache.
+
+name: rexglue-e2e
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["include/**", "cmake/**", "rexdiff/**", "tests/rexglue/**", ".github/workflows/rexglue-e2e.yml"]
+  pull_request:
+    paths: ["include/**", "cmake/**", "rexdiff/**", "tests/rexglue/**", ".github/workflows/rexglue-e2e.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rexglue-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  XSDK_COMMIT: 9e6de98f6b5d737bce0fecd2864edae94bdd2637
+  REXGLUE_VERSION: v0.15.0
+
+jobs:
+  xsdk-toolchain:
+    name: xsdk cross toolchain (GCC 15, newlib)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Restore toolchain
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/xsdk-gcc
+          key: xsdk-gcc-${{ env.XSDK_COMMIT }}
+
+      - name: Install build packages
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev curl xz-utils patch
+
+      - name: Fetch xsdk
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git init -q xsdk
+          git -C xsdk fetch -q --depth 1 https://github.com/xenosworks/xsdk.git "$XSDK_COMMIT"
+          git -C xsdk checkout -q FETCH_HEAD
+
+      - name: Build toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: PREFIX=$HOME/xsdk-gcc WORK=$RUNNER_TEMP/xsdk-gcc-work JOBS=$(nproc) xsdk/tools/toolchain/build.sh
+
+      - name: Keep toolchain logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-xsdk-toolchain
+          path: ${{ runner.temp }}/xsdk-gcc-work/logs
+          retention-days: 7
+
+  rexglue-sdk:
+    name: ReXGlue v0.15.0 SDK (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Restore SDK install
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/rexglue
+          key: rexglue-linux-amd64-${{ env.REXGLUE_VERSION }}
+
+      - name: Install Clang 20 and SDK dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget gnupg lsb-release cmake ninja-build \
+            libgtk-3-dev libx11-xcb-dev libxss-dev libwayland-dev libwayland-bin \
+            wayland-protocols libxkbcommon-dev libdecor-0-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 20
+          sudo apt-get install -y clang-20 lld-20 g++-13 libstdc++-13-dev
+
+      - name: Build and install ReXGlue
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$REXGLUE_VERSION" https://github.com/rexglue/rexglue-sdk.git sdk
+          git -C sdk submodule update --init --recursive --depth 1 --jobs 8
+          cd sdk
+          cmake --preset linux-amd64 \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+            -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_DEFAULT_BUILD_TYPE=Release \
+            -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_TRACY=OFF \
+            -DCMAKE_INSTALL_PREFIX=$HOME/rexglue
+          cmake --build out/build/linux-amd64 --config Release --target install --parallel
+          ls $HOME/rexglue $HOME/rexglue/bin
+          $HOME/rexglue/bin/rexglue --help | head -5
+
+  e2e:
+    name: rexdiff on a real ReXGlue build
+    needs: [xsdk-toolchain, rexglue-sdk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rexdiff
+
+      - name: Install Clang 20 and runtime dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget gnupg lsb-release cmake ninja-build \
+            libgtk-3-dev libx11-xcb-dev libxss-dev libwayland-dev libwayland-bin \
+            wayland-protocols libxkbcommon-dev libdecor-0-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libgmp10 libmpfr6 libmpc3
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 20
+          sudo apt-get install -y clang-20 lld-20 g++-13 libstdc++-13-dev
+
+      - name: Restore toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/xsdk-gcc
+          key: xsdk-gcc-${{ env.XSDK_COMMIT }}
+          fail-on-cache-miss: true
+
+      - name: Restore ReXGlue
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/rexglue
+          key: rexglue-linux-amd64-${{ env.REXGLUE_VERSION }}
+          fail-on-cache-miss: true
+
+      - name: Build libxsdk
+        run: |
+          git init -q xsdk
+          git -C xsdk fetch -q --depth 1 https://github.com/xenosworks/xsdk.git "$XSDK_COMMIT"
+          git -C xsdk checkout -q FETCH_HEAD
+          make -C xsdk -j$(nproc) TOOLCHAIN=$HOME/xsdk-gcc/bin/powerpc-xsdk-elf- build/libxsdk.a
+
+      - name: End-to-end test
+        env:
+          XSDK: ${{ github.workspace }}/xsdk
+          XSDK_GCC: /home/runner/xsdk-gcc
+          REXGLUE: /home/runner/rexglue
+        run: bash rexdiff/tests/rexglue/run_e2e.sh "$RUNNER_TEMP/e2e"
+
+      - name: Keep reports and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rexglue-e2e-reports
+          path: |
+            ${{ runner.temp }}/e2e/reports
+            ${{ runner.temp }}/e2e/runs/*.log
+            ${{ runner.temp }}/e2e/probe/probe_manifest.toml
+          retention-days: 14
