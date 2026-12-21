@@ -9,9 +9,14 @@ The ELF's symbol table has every function start, size and name, so this lists th
 NM is the cross toolchain's nm (powerpc-xsdk-elf-nm). IMPORTS is xsdk's imports/imports.txt: the
 kernel and XAM import thunks xsdk generates are named after those imports and hold import records,
 not code. ReXGlue resolves them as imports from the XEX import table, so they are left out here.
+
+The entry point gets no name either. ReXGlue 0.15 always defines that function as xstart but
+refers to it by its configured name from other functions, so naming it breaks the link
+("undefined symbol: guest_xsdk_start").
 """
 
 import re
+import struct
 import subprocess
 import sys
 
@@ -31,6 +36,8 @@ def main() -> int:
         return 2
     nm, elf = sys.argv[1:3]
     imports = import_names(sys.argv[3]) if len(sys.argv) == 4 else set()
+    with open(elf, "rb") as f:
+        entry = struct.unpack_from(">I", f.read(28), 24)[0]  # e_entry of a 32-bit big-endian ELF
     out = subprocess.run([nm, "-S", "--defined-only", elf], check=True, capture_output=True, text=True).stdout
     seen = {}
     for line in out.splitlines():
@@ -42,7 +49,7 @@ def main() -> int:
             continue
         # ReXGlue names become C++ identifiers. The guest_ prefix keeps names such as main or memcpy
         # from clashing with the host's.
-        name = f"guest_{name}" if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) else ""
+        name = f"guest_{name}" if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and address != entry else ""
         seen[address] = (size, name)
     print("\n[entrypoint.functions]")
     for address in sorted(seen):
