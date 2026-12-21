@@ -44,6 +44,7 @@ _ADDR_COLUMNS = ("location", "address", "entrypoint", "entry", "start", "startad
 _NAME_COLUMNS = ("name", "label", "symbol", "symbolname", "function", "functionname")
 _GHIDRA_GENERATED = re.compile(r"^(?:thunk_)?(?:FUN|SUB|LAB)_([0-9A-Fa-f]{8})$")
 _GHIDRA_ADDR = re.compile(r"^(?:[A-Za-z_][\w.]*:)?(?:0x)?([0-9A-Fa-f]{1,16})$")
+_LOOKS_LIKE_ADDRESS = re.compile(r"^(?:[A-Za-z_][\w.]*:)?0x[0-9A-Fa-f]+$|^[0-9A-Fa-f]{8}$")
 _IMPORT_SYMBOLS_LINE = re.compile(r"^\s*(\S+)\s+(?:0x)?([0-9A-Fa-f]{8})(?:\s+([fl]))?\s*$")
 
 
@@ -97,7 +98,9 @@ class Symbols:
 
     def add_ghidra_name(self, address: int, name: str) -> None:
         name = name.strip()
-        if not name:
+        if not name or _LOOKS_LIKE_ADDRESS.match(name):
+            # Empty, or an address in a column that only looked like a name column
+            # (RE scripts often call a column of addresses "function").
             return
         if _GHIDRA_GENERATED.match(name):
             # A function start without a real name: generic, never overrides one.
@@ -247,8 +250,9 @@ def _sub_address(name: str) -> int:
 class Namer:
     """Formats keys and addresses for humans, using symbols when available."""
 
-    def __init__(self, symbols: Optional[Symbols], *runs: Run) -> None:
+    def __init__(self, symbols: Optional[Symbols], *runs: Run, regions=None) -> None:
         self.symbols = symbols
+        self.regions = regions if regions is not None and len(regions) else None
         self.names: Dict[int, str] = {}
         for run in runs:
             for stat in run.funcs.values():
@@ -260,12 +264,20 @@ class Namer:
             | {s.address for r in runs for s in r.funcs.values() if s.address}
         )
 
+    def region(self, key: Key) -> Optional[str]:
+        if self.regions is None or not isinstance(key, int):
+            return None
+        return self.regions.label(key)
+
     def key(self, key: Key) -> str:
         if isinstance(key, int):
             name = self.names.get(key) or (self.symbols.name(key) if self.symbols else None)
             if name and name != f"sub_{key:08X}":
-                return f"{name} ({key:08X})"
-            return f"sub_{key:08X}"
+                text = f"{name} ({key:08X})"
+            else:
+                text = f"sub_{key:08X}"
+            region = self.region(key)
+            return f"{text} [{region}]" if region else text
         if key.startswith("name:"):
             return key[5:]
         return key

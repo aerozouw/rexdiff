@@ -208,6 +208,14 @@ This is a debug build feature. Keep it behind a CMake option, and cap head mode 
   a CSV saved from the Symbol Table or Functions window, any CSV with an address column and a name
   column, or a `.txt` in the `ImportSymbolsScript` layout (`name address [f|l]`). Namespaces are joined,
   only `Function` rows are kept, and Ghidra's own `FUN_xxxxxxxx` names never replace a real name.
+- **Label code regions.** `--regions FILE` (on `cov`, `seq`, `tail`, `info`) tags every function with
+  the address range it sits in, such as `sub_82A6A200 [audio middleware]`, and `cov` adds a
+  BY REGION table counting frontier, missing and extra functions per range. In a large title most
+  of `.text` is libraries, so this says at a glance whether a split is in game code, middleware or
+  the SDK. FILE can be a CSV (`start,end,label`, or one `range` column like `0x82A5A020-0x82AFBDF7`),
+  a text file with `START-END LABEL` lines, or a Markdown report: rows of its tables whose first
+  range cell is followed by a label are read, the rest is ignored. Ends are inclusive and the
+  narrowest region wins where ranges overlap.
 - Function boundaries in Xenia and in ReXGlue's analysis can differ. A function "missing"
   in one may be split or merged in the other. The frontier list is the most reliable starting point.
 
@@ -268,3 +276,6 @@ fungsi yang tidak pernah tercapai, dan panggilan terakhir sebelum crash. Pemasan
 baris CMake (`rexdiff_enable(<project>_recompiled)`), tanpa mengubah ReXGlue atau kode hasil codegen.
 Nama fungsi hasil analisis Ghidra (CSV dari jendela Symbol Table atau Functions) bisa dipakai lewat
 `--symbols`, jadi laporan menampilkan `FMOD::System::init` alih-alih `sub_82A75558`.
+Peta wilayah kode (misalnya tabel rentang alamat di laporan riset `.md`, CSV, atau teks
+`START-END LABEL`) bisa dipakai lewat `--regions`, sehingga setiap fungsi diberi label wilayahnya
+(`[FMOD Ex]`, `[Engine + game]`) dan `cov` menampilkan jumlah perbedaan per wilayah.

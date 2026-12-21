@@ -13,6 +13,7 @@ from helpers import write_rexdiff_run, write_xenia_trace, xenia_record  # noqa: 
 from rexdiff import analysis  # noqa: E402
 from rexdiff.cli import main  # noqa: E402
 from rexdiff.formats import FormatError, load_run, parse_xenia_chunk, xenia_chunks  # noqa: E402
+from rexdiff.regions import Regions  # noqa: E402
 from rexdiff.symbols import Namer, Symbols, resolve_run  # noqa: E402
 
 SLOTS = [(0x82000100, "sub_82000100"), (0x82000200, "sub_82000200"),
@@ -205,6 +206,116 @@ class GhidraSymbolTests(Tmp):
         rc, _ = run_cli("symbols", str(src), str(gh), "-o", str(self.tmp / "sym.tsv"))
         self.assertEqual(rc, 0)
         self.assertEqual((self.tmp / "sym.tsv").read_text(), "82000100\tPlayer::update\n")
+
+
+    def test_analysis_tables_are_not_symbol_exports(self):
+        # Layouts of CSVs written by RE scripts (call-graph tables, vtable dumps, packet sites).
+        # They carry addresses but no function names and must not produce symbols; a "function"
+        # column holding addresses is not a name column.
+        tables = {
+            "callers.csv": "d3d_function,size,engine_callers,caller_list\n"
+                           "0x829E39E0,340,2,0x82488580 0x8248B3B8\n",
+            "vtable.csv": "slot,offset,RenderDevice_base,XenonRenderDevice,overridden\n"
+                          "0,0x000,0x8247CAA8,0x82496E50,Y\n",
+            "sites.csv": "site,function,header_value,pm4_opcode,count_field,region\n"
+                         "0x824A399C,0x824A3840,0xC0004600,PM4_EVENT_WRITE,0,render backend\n",
+        }
+        for name, text in tables.items():
+            path = self.tmp / name
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(len(Symbols.load([path])), 0, name)
+
+    def test_address_valued_name_column_is_skipped(self):
+        path = self.tmp / "addr_names.csv"
+        path.write_text("address,function\n0x82000100,0x82000200\n0x82000300,Render\n", encoding="utf-8")
+        sym = Symbols.load([path])
+        self.assertIsNone(sym.name(0x82000100))
+        self.assertEqual(sym.name(0x82000300), "Render")
+
+
+class RegionTests(Tmp):
+    MAP_CSV = (
+        "Rentang,Isi,Ukuran\n"
+        "0x82170000\u20130x822F4E97,Engine + game (blok A),1556 KiB\n"
+        "0x82A5A020\u20130x82AFBDF7,**Audio middleware**,647 KiB\n"
+        "0x82D0CACC\u20130x82D0FFFF,Kernel/XAM import thunks,13 KiB\n"
+        "not a range,ignored,0\n"
+    )
+
+    def test_csv_with_range_column_and_markdown_labels(self):
+        path = self.tmp / "text_map.csv"
+        path.write_text(self.MAP_CSV, encoding="utf-8")
+        reg = Regions.load([path])
+        self.assertEqual(len(reg), 3)
+        self.assertEqual(reg.label(0x82A6A200), "Audio middleware")
+        self.assertEqual(reg.label(0x82AFBDF7), "Audio middleware")  # inclusive end
+        self.assertIsNone(reg.label(0x82AFBDF8))
+        self.assertEqual(reg.label(0x82170000), "Engine + game (blok A)")
+
+    def test_csv_start_end_columns_and_ghidra_addresses(self):
+        path = self.tmp / "regions.csv"
+        path.write_text("start,end,label\nram:82000000,ram:820FFFFF,game\n82080000,8208FFFF,renderer\n",
+                        encoding="utf-8")
+        reg = Regions.load([path])
+        self.assertEqual(reg.label(0x82000100), "game")
+        self.assertEqual(reg.label(0x82080010), "renderer")  # narrowest wins
+
+    def test_text_format(self):
+        path = self.tmp / "regions.txt"
+        path.write_text("# start end label\n0x82000000 0x8200FFFF  game code\n"
+                        "82010000-8201FFFF middleware  # trailing comment\n"
+                        "0x82020000 \u2013 0x8202FFFF CRT\nbad line\n", encoding="utf-8")
+        reg = Regions.load([path])
+        self.assertEqual([r.label for r in reg], ["game code", "middleware", "CRT"])
+        self.assertEqual(reg.label(0x82025000), "CRT")
+
+    def test_markdown_report_table(self):
+        # A whole RE report can be passed: only table rows with a range are read.
+        path = self.tmp / "code_map.md"
+        path.write_text(
+            "# Code map\n\nThe audio block is 0x82A5A020-0x82AFBDF7 (prose, ignored).\n\n"
+            "| Range | Contents | Size |\n|---|---|---|\n"
+            "| 0x82170000\u20130x822F4E97 | Engine + game (block A) | 1556 KiB |\n"
+            "| `0x82A5A020 - 0x82AFBDF7` | **Audio middleware** | 647 KiB |\n"
+            "| Address range | **0x82A5A020 \u2013 0x82AFBDF7** |\n"  # no label cell after it
+            "| Category | Count |\n", encoding="utf-8")
+        reg = Regions.load([path])
+        self.assertEqual([r.label for r in reg], ["Engine + game (block A)", "Audio middleware"])
+
+    def test_cov_reports_regions(self):
+        regions = self.tmp / "regions.txt"
+        regions.write_text("82000000-820002FF game\n82000300-820004FF middleware\n")
+        ref = write_rexdiff_run(self.tmp / "ref", SLOTS, calls={0: 1, 1: 1, 2: 1, 3: 1},
+                                callers={2: [0x82000110], 3: [0x82000310]})
+        tgt = write_rexdiff_run(self.tmp / "tgt", SLOTS, calls={0: 1, 1: 1})
+        rc, out = run_cli("cov", str(ref), str(tgt), "--regions", str(regions),
+                          "--json", str(self.tmp / "c.json"), "--html", str(self.tmp / "c.html"))
+        self.assertEqual(rc, 0)
+        self.assertIn("BY REGION", out)
+        self.assertIn("sub_82000300 [middleware]", out)
+        data = json.loads((self.tmp / "c.json").read_text())
+        by_region = {r["region"]: r for r in data["regions"]}
+        self.assertEqual(by_region["middleware"]["frontier"] + by_region["middleware"]["missing"], 2)
+        self.assertEqual({m["region"] for m in data["missing"]}, {"middleware"})
+        self.assertIn("By region", (self.tmp / "c.html").read_text())
+
+    def test_tail_and_info_accept_regions(self):
+        regions = self.tmp / "regions.txt"
+        regions.write_text("82000000-820004FF game\n")
+        run = write_rexdiff_run(self.tmp / "r", SLOTS, threads={0: [ev(0), ev(1)]}, mode="tail")
+        rc, out = run_cli("tail", str(run), "-r", str(regions))
+        self.assertEqual(rc, 0)
+        self.assertIn("sub_82000200 [game]", out)
+        rc, out = run_cli("info", str(run), "-r", str(regions))
+        self.assertIn("[game]", out)
+
+    def test_empty_regions_file_warns(self):
+        path = self.tmp / "none.csv"
+        path.write_text("a,b\n1,2\n")
+        run = write_rexdiff_run(self.tmp / "r", SLOTS, calls={0: 1})
+        rc, out = run_cli("info", str(run), "-r", str(path))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("[", out.split("busiest")[1])
 
 
 class DivergenceTests(Tmp):

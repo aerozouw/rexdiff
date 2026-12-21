@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from .analysis import CoverageReport, DivergenceReport, TailThread, ThreadDiff, stream_window
 from .formats import Key, Run, ThreadStream
+from .regions import tally
 from .symbols import Namer
 
 
@@ -20,6 +21,23 @@ def _key_json(key: Key) -> Any:
 
 
 # --------------------------------------------------------------------------- coverage
+
+
+def _region_rows(rep: CoverageReport, namer: Namer) -> List[Dict[str, Any]]:
+    """Frontier / missing / extra counts per region label, busiest first."""
+    if namer.regions is None:
+        return []
+    groups = {
+        "frontier": [m.key for m in rep.frontier],
+        "missing": [m.key for m in rep.missing if not m.frontier],
+        "extra": [m.key for m in rep.extra],
+    }
+    rows: Dict[str, Dict[str, Any]] = {}
+    for what, keys in groups.items():
+        for label, n in tally(namer.regions, keys):
+            row = rows.setdefault(label, {"region": label, "frontier": 0, "missing": 0, "extra": 0})
+            row[what] = n
+    return sorted(rows.values(), key=lambda r: (-r["frontier"], -(r["missing"] + r["extra"]), r["region"]))
 
 
 def _callers(m, namer: Namer, n: int = 3) -> str:
@@ -51,6 +69,12 @@ def coverage_text(rep: CoverageReport, namer: Namer, top: int) -> str:
           "ignored (Xenia's caller history is not guest addresses); callers come from the codegen "
           "call graph instead, marked [static]")
     w("")
+    region_rows = _region_rows(rep, namer)
+    if region_rows:
+        w("BY REGION - where the differences sit (frontier / missing / extra)")
+        for r in region_rows[:top]:
+            w(f"  {r['region']:<40} {r['frontier']:>6} {r['missing']:>8} {r['extra']:>8}")
+        w("")
     frontier = rep.frontier
     w(f"FRONTIER - ran in reference, never in target, but a caller did run in target ({len(frontier)})")
     w("  This is where control flow split. Start here.")
@@ -103,6 +127,7 @@ def coverage_json(rep: CoverageReport, namer: Namer) -> Dict[str, Any]:
             "callers": [_key_json(c) for c in m.callers],
             "caller_source": m.caller_source,
             "frontier": m.frontier,
+            "region": namer.region(m.key),
         }
 
     return {
@@ -111,6 +136,7 @@ def coverage_json(rep: CoverageReport, namer: Namer) -> Dict[str, Any]:
         "reference_functions": rep.ref_total,
         "target_functions": rep.target_total,
         "common": rep.common,
+        "regions": _region_rows(rep, namer),
         "missing": [miss(m) for m in rep.missing],
         "imports": [miss(m) for m in rep.imports],
         "boundaries": [
@@ -320,6 +346,14 @@ def coverage_html(rep: CoverageReport, namer: Namer, top: int) -> str:
         h = "".join(f"<th>{c}</th>" for c in cols)
         return f"<table><tr>{h}</tr>{''.join(rows)}</table>"
 
+    region_rows = _region_rows(rep, namer)
+    if region_rows:
+        b.append("<h2>By region</h2>")
+        b.append(table(
+            [f"<tr><td>{_e(r['region'])}</td><td class=n>{r['frontier']}</td><td class=n>{r['missing']}</td>"
+             f"<td class=n>{r['extra']}</td></tr>" for r in region_rows[:top]],
+            ["region", "frontier", "missing", "extra"],
+        ))
     fr = rep.frontier
     b.append(f"<h2>Frontier <span class='tag bad'>{len(fr)}</span></h2>")
     b.append("<p class=hint>Ran in the reference, never in the target, although a caller did run in the target. "
