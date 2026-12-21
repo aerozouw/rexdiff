@@ -160,7 +160,9 @@ python3 -m rexdiff info runs/good -s "$proj/$gen" --top 200 | tee reports/info.t
 python3 -m rexdiff tail runs/broken-tail -s "$proj/$gen" -n 8 | tee reports/tail.txt
 python3 -m rexdiff cov runs/good runs/broken -s "$proj/$gen" --html reports/cov.html | tee reports/cov.txt
 set +e
-python3 -m rexdiff seq runs/good runs/broken -s "$proj/$gen" --fail-on-divergence \
+# The diverged run first differs where it opens diverge.txt (fopen succeeds), then at iteration
+# 10 of the main loop, so more than one divergence is reported.
+python3 -m rexdiff seq runs/good runs/broken -s "$proj/$gen" --fail-on-divergence --max 4 \
   --html reports/seq.html --json reports/seq.json | tee reports/seq.txt
 seq_rc=${PIPESTATUS[0]}
 set -e
@@ -170,6 +172,7 @@ fail=0
 check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; fail=1; fi; }
 check "good run recorded calls"          "grep -q 'guest_probe_worker\|guest_main' reports/info.txt"
 check "seq exits 1 on divergence"        "[ $seq_rc -eq 1 ]"
+check "first divergence opens the file"  "grep -m1 -A12 'FIRST DIVERGENCE' reports/seq.txt | grep -q 'openat'"
 check "seq names the diverged path"      "grep -q 'guest_probe_path_diverged' reports/seq.txt"
 check "cov lists the extra function"     "grep -q 'guest_probe_path_diverged' reports/cov.txt"
 check "worker threads were traced"       "grep -q 'guest_probe_worker' reports/info.txt"
