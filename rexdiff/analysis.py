@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -25,8 +26,9 @@ from .symbols import Namer
 class MissingFunc:
     key: Key
     ref_calls: int
-    callers: List[Key]  # functions that called it in the reference
-    frontier: bool  # at least one reference caller ran in the target
+    callers: List[Key]  # functions that called it (in the run where it ran)
+    frontier: bool  # at least one of those callers ran in the other run
+    caller_source: str = ""  # "runtime", "static" (codegen call graph) or ""
 
 
 @dataclass
@@ -41,6 +43,16 @@ class CountShift:
 
 
 @dataclass
+class BoundaryMatch:
+    """The same code under a different function start in each run."""
+
+    ref_key: Key
+    target_key: Key
+    ref_calls: int
+    target_calls: int
+
+
+@dataclass
 class CoverageReport:
     ref_label: str
     target_label: str
@@ -52,58 +64,149 @@ class CoverageReport:
     shifts: List[CountShift]
     unresolved_ref: int = 0  # functions known only by name in one run
     unresolved_target: int = 0
+    imports: List[MissingFunc] = field(default_factory=list)  # import thunks, one side only
+    boundaries: List[BoundaryMatch] = field(default_factory=list)
+    ignored_callers: int = 0  # recorded caller values outside guest code
+    target_crashed: bool = False
+    ref_crashed: bool = False
 
     @property
     def frontier(self) -> List[MissingFunc]:
         return [m for m in self.missing if m.frontier]
 
 
-def _caller_funcs(stat: FuncStat, namer: Namer) -> List[Key]:
-    seen: List[Key] = []
-    for lr in stat.callers:
-        start = namer.containing(lr)
-        key: Key = start if start is not None else lr
-        if key not in seen:
-            seen.append(key)
-    return seen
+# A return address farther than this past the last known function start is not guest code.
+_CODE_SLACK = 0x100000
+# Function starts this close (8 instructions) are taken as the same function.
+_PROLOGUE_SLACK = 0x20
 
 
-def _missing(a: Run, b: Run, namer: Namer) -> List[MissingFunc]:
-    out = []
+class _Context:
+    def __init__(self, ref: Run, target: Run, namer: Namer) -> None:
+        self.namer = namer
+        self.symbols = namer.symbols
+        starts = sorted(
+            {s.address for r in (ref, target) for s in r.funcs.values() if s.address}
+            | set(self.symbols.addr_to_name if self.symbols else ())
+        )
+        self.lo = starts[0] if starts else 0
+        self.hi = (starts[-1] + _CODE_SLACK) if starts else 0
+        self.ignored = 0
+
+    def valid_site(self, lr: int) -> bool:
+        return self.lo <= lr <= self.hi
+
+    def is_import(self, key: Key) -> bool:
+        return isinstance(key, int) and self.symbols is not None and self.symbols.is_import(key)
+
+    def callers(self, stat: FuncStat) -> Tuple[List[Key], str]:
+        seen: List[Key] = []
+        for lr in stat.callers:
+            if not self.valid_site(lr):
+                self.ignored += 1
+                continue
+            start = self.namer.containing(lr)
+            key: Key = start if start is not None else lr
+            if key not in seen:
+                seen.append(key)
+        if seen:
+            return seen, "runtime"
+        if self.symbols is not None and isinstance(stat.key, int):
+            static = sorted(self.symbols.static_callers.get(stat.key, ()))
+            if static:
+                return list(static), "static"
+        return [], ""
+
+
+def _ran(run: Run, key: Key) -> bool:
+    stat = run.funcs.get(key)
+    return stat is not None and stat.calls > 0
+
+
+def _overlap(stat: FuncStat, other: Run, other_starts: List[int]) -> Optional[Key]:
+    """A function of `other` that covers the same code as `stat`: one that starts
+    inside stat's recorded range, or whose start lies just before stat's start
+    with no other function in between."""
+    if not isinstance(stat.key, int):
+        return None
+    if stat.end > stat.address:
+        i = bisect.bisect_left(other_starts, stat.address)
+        while i < len(other_starts) and other_starts[i] <= stat.end:
+            if other_starts[i] != stat.address:
+                return other_starts[i]
+            i += 1
+    for o in other.funcs.values():
+        if o.calls and o.end > o.address and o.address < stat.address <= o.end:
+            return o.key
+    # A start a few instructions earlier (one side counts a short prologue or
+    # stub as part of the function, the other doesn't).
+    i = bisect.bisect_left(other_starts, stat.address) - 1
+    if i >= 0 and 0 < stat.address - other_starts[i] <= _PROLOGUE_SLACK:
+        return other_starts[i]
+    i = bisect.bisect_right(other_starts, stat.address)
+    if i < len(other_starts) and 0 < other_starts[i] - stat.address <= _PROLOGUE_SLACK:
+        return other_starts[i]
+    return None
+
+
+def _missing(a: Run, b: Run, ctx: _Context, boundaries: List[BoundaryMatch], a_is_ref: bool):
+    b_starts = sorted(k for k, s in b.funcs.items() if isinstance(k, int) and s.calls)
+    missing, imports = [], []
     for key, stat in a.funcs.items():
-        if stat.calls == 0:
+        if stat.calls == 0 or _ran(b, key):
             continue
-        other = b.funcs.get(key)
-        if other is not None and other.calls > 0:
+        callers, source = ctx.callers(stat)
+        frontier = any(_ran(b, c) for c in callers)
+        entry = MissingFunc(key, stat.calls, callers, frontier, source)
+        if ctx.is_import(key):
+            imports.append(entry)
             continue
-        callers = _caller_funcs(stat, namer)
-        frontier = any((c in b.funcs and b.funcs[c].calls > 0) for c in callers)
-        out.append(MissingFunc(key, stat.calls, callers, frontier))
+        twin = _overlap(stat, b, b_starts)
+        if twin is not None and _ran(b, twin):
+            if a_is_ref:
+                boundaries.append(BoundaryMatch(key, twin, stat.calls, b.funcs[twin].calls))
+            else:
+                boundaries.append(BoundaryMatch(twin, key, b.funcs[twin].calls, stat.calls))
+            continue
+        missing.append(entry)
     # Frontier first, then the most-called (most visible) ones.
-    out.sort(key=lambda m: (not m.frontier, -m.ref_calls, str(m.key)))
-    return out
+    missing.sort(key=lambda m: (not m.frontier, -m.ref_calls, str(m.key)))
+    imports.sort(key=lambda m: -m.ref_calls)
+    return missing, imports
 
 
 def coverage(ref: Run, target: Run, namer: Namer, min_calls: int = 8) -> CoverageReport:
     ran_ref = {k for k, s in ref.funcs.items() if s.calls}
     ran_target = {k for k, s in target.funcs.items() if s.calls}
+    ctx = _Context(ref, target, namer)
     shifts = []
     for key in ran_ref & ran_target:
         rc, tc = ref.funcs[key].calls, target.funcs[key].calls
         if max(rc, tc) >= min_calls and rc != tc:
             shifts.append(CountShift(key, rc, tc))
     shifts.sort(key=lambda s: (-abs(s.log2_ratio), -max(s.ref_calls, s.target_calls)))
+    boundaries: List[BoundaryMatch] = []
+    missing, imports_ref = _missing(ref, target, ctx, boundaries, True)
+    extra, imports_target = _missing(target, ref, ctx, boundaries, False)
+    unique: Dict[Tuple[Key, Key], BoundaryMatch] = {}
+    for b in boundaries:
+        unique.setdefault((b.ref_key, b.target_key), b)
     return CoverageReport(
         ref_label=ref.label,
         target_label=target.label,
         ref_total=len(ran_ref),
         target_total=len(ran_target),
         common=len(ran_ref & ran_target),
-        missing=_missing(ref, target, namer),
-        extra=_missing(target, ref, namer),
+        missing=missing,
+        extra=extra,
         shifts=shifts,
         unresolved_ref=sum(1 for k in ran_ref if isinstance(k, str)),
         unresolved_target=sum(1 for k in ran_target if isinstance(k, str)),
+        imports=imports_ref + imports_target,
+        boundaries=sorted(unique.values(), key=lambda b: str(b.ref_key)),
+        ignored_callers=ctx.ignored,
+        target_crashed=target.crashed,
+        ref_crashed=ref.crashed,
     )
 
 

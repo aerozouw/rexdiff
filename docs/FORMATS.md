@@ -72,4 +72,8 @@ Written by Xenia Canary on Windows with `--trace_functions --trace_function_data
 +48  u64 instruction_execute_count[...]   only with --trace_function_coverage
 ```
 
+Observed on xenia-canary `1abdb0b`: `type` is 0 for every record, and
+`function_caller_history` does not hold guest addresses, so rexdiff ignores values outside guest
+code.
+
 Source: `src/xenia/cpu/function_trace_data.h` and `src/xenia/base/mapped_memory_win.cc` in xenia-canary.

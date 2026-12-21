@@ -285,6 +285,46 @@ class CoverageTests(Tmp):
         self.assertIn("FRONTIER", out)
         self.assertIn("<!DOCTYPE html>", (self.tmp / "c.html").read_text())
 
+    def test_xenia_imports_boundaries_and_static_callers(self):
+        # Shapes seen on a real Xenia Canary trace: import thunks, garbage caller values,
+        # and a function whose start differs from the port's.
+        stem = self.tmp / "xenia" / "trace"
+        write_xenia_trace(stem, [[
+            xenia_record(0x82030000, 9, [0x5A4968C0]),                # import thunk
+            xenia_record(0x82000100, 1),
+            xenia_record(0x82000200, 4, [0x5A4968C0, 0x9856F926]),    # garbage callers
+            xenia_record(0x82000304, 6, coverage_insns=0x40),         # port starts it at 0x82000300
+        ]])
+        # Fix the end of the boundary record: 0x82000304..0x82000400.
+        import struct as _s
+        data = bytearray((stem.parent / "trace.0").read_bytes())
+        off = 48 * 3
+        _s.pack_into("<I", data, off + 8, 0x82000400)
+        (stem.parent / "trace.0").write_bytes(bytes(data))
+        out = self.tmp / "gen"
+        out.mkdir()
+        (out / "t_init.cpp").write_text(
+            "{ 0x82000100, sub_82000100 },\n{ 0x82000200, sub_82000200 },\n{ 0x82000300, sub_82000300 },\n")
+        (out / "t_register.cpp").write_text("registrar->SetFunction(0x82030000, __imp__DbgPrint);\n")
+        (out / "t_recomp.0.cpp").write_text(
+            "DEFINE_REX_FUNC(sub_82000100) {\n\t// bl 0x82000200\n\tsub_82000200(ctx, base);\n}\n"
+            "DEFINE_REX_FUNC(sub_82000300) {\n}\n")
+        target = write_rexdiff_run(self.tmp / "t", [(0x82000100, "sub_82000100"), (0x82000300, "sub_82000300")],
+                                   calls={0: 1, 1: 6}, meta={"crash_signal": "6"})
+        rc, out_text = run_cli("cov", str(stem), str(target), "-s", str(out), "--json", str(self.tmp / "c.json"))
+        rep = json.loads((self.tmp / "c.json").read_text())
+        self.assertEqual([m["function"] for m in rep["imports"]], ["82030000"])
+        self.assertEqual(rep["boundaries"][0]["reference"], "82000304")
+        self.assertEqual(rep["boundaries"][0]["target"], "82000300")
+        missing = {m["function"]: m for m in rep["missing"]}
+        self.assertEqual(list(missing), ["82000200"])
+        self.assertEqual(missing["82000200"]["caller_source"], "static")
+        self.assertEqual(missing["82000200"]["callers"], ["82000100"])
+        self.assertTrue(missing["82000200"]["frontier"])
+        self.assertEqual(rep["ignored_callers"], 3)
+        self.assertIn("[static]", out_text)
+        self.assertIn("run crashed", out_text)
+
     def test_count_shifts(self):
         a = load_run(write_rexdiff_run(self.tmp / "a", SLOTS, calls={0: 100, 1: 10, 2: 3}))
         b = load_run(write_rexdiff_run(self.tmp / "b", SLOTS, calls={0: 100, 1: 40, 2: 4}))

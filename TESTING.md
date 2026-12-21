@@ -39,10 +39,35 @@ recompiled code is therefore still untested. The synthetic end-to-end test cover
 - The XEX entry point is not registered as a function unless `.pdata` lists it.
 - A fall-through into a renamed function calls it by its default `sub_` name, so the link fails.
 
+## Real Xenia Canary trace (2026-12-21)
+
+**Setup.** xenia-canary `1abdb0b` built on Linux (Clang 20, release), with the POSIX trace writer
+from [tests/xenia](tests/xenia). The same xsdk `hello` ran with `--gpu=null` to its normal end
+("Title exited to the dashboard") with `--trace_functions`. The result was one 32 MiB chunk,
+`hello.0`.
+
+| Check | Result |
+|---|---|
+| Reader | PASS. 178 records, 1907 calls, zero-filled tail handled |
+| `rexdiff cov` Xenia vs the recompiled run | PASS after the fixes below. 93 functions in common, 4 frontier functions, 51 downstream, 23 boundary differences, 22 import thunks, crash note pointing to `tail` |
+
+**Found on real data and fixed:**
+
+1. Xenia's caller history holds values such as `0x5A4968C0` that are not guest addresses. 164
+   of them were turned into bogus callers. rexdiff now drops values outside guest code and uses
+   the static call graph from the generated sources instead (`[static]`).
+2. Xenia records import thunks as functions. A ReXGlue port doesn't instrument them, so they
+   flooded *missing*. They have their own section now.
+3. Xenia and ReXGlue pick different starts for the same code. Xenia's record carries an end
+   address, and rexdiff matches by range (and by starts up to 8 instructions apart). Such
+   functions are listed as boundary differences.
+4. Xenia's `type` field was 0 for every record, so imports are recognised by name from the
+   codegen sources.
+
 ## Not yet tested
 
 - A retail title (needs a lawfully owned dump).
 - Windows / MSVC-ABI Clang.
-- A real Xenia Canary trace file (`rexdiff cov` against Xenia). The reader follows Xenia's source
-  and passes tests on synthetic files.
+- A trace from Xenia Canary **on Windows**: the chunk files come from Xenia's own writer there,
+  not from the Linux patch.
 - Android / arm64.

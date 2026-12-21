@@ -143,8 +143,18 @@ FRONTIER - ran in reference, never in target, but a caller did run in target (1)
   sub_82000400                             ref calls       40   called from sub_82000300
 ```
 
-Xenia's trace carries counts and the last four callers per function, not call order, so
-`seq` is not available against Xenia. Use `cov` to find the frontier, then `seq` between port builds to pin down the exact call.
+Xenia's trace carries counts and a range per function, not call order, so `seq` is not
+available against Xenia. Two things seen on a real trace (TESTING.md):
+
+- **Xenia's caller history is not guest addresses** in current Canary builds. rexdiff ignores values
+  outside guest code and takes callers from the codegen call graph instead (the `// bl` comments in
+  the generated sources), marked `[static]`. So pass `-s <codegen output dir>`.
+- **Function starts differ** between Xenia and ReXGlue's analysis. rexdiff matches functions by
+  Xenia's recorded range and lists them under *Boundary differences*, not as missing. Import
+  thunks, which Xenia counts and a ReXGlue port doesn't instrument, get a section of their own.
+
+On Linux, Xenia doesn't write traces yet; [tests/xenia](tests/xenia) has a patch that adds the
+writer. Use `cov` to find the frontier, then `seq` between port builds to pin down the exact call.
 
 ## Environment variables
 
@@ -213,8 +223,10 @@ rexdiff 0.1 is new. Please read this before relying on it.
 - **Compile-checked** against the real headers: `rex_prologue.h` with ReXGlue's
   `include/rex/ppc/context.h` (Clang 18, C++23), and `xenon_prologue.h` with XenonRecomp's
   `XenonUtils/ppc_context.h`; both record correctly.
+- **Tested against a real Xenia Canary trace** of the same title (Linux build with the writer
+  patch in tests/xenia).
 - **Not yet tested on a retail title, with several guest threads on real recompiled code, on
-  Windows/MSVC-ABI Clang, on Android, or against a real Xenia trace file.** The Xenia reader follows `xenia/cpu/function_trace_data.h` and the chunk naming in
+  Windows/MSVC-ABI Clang, on Android, or with a trace from Xenia Canary on Windows.** The Xenia reader follows `xenia/cpu/function_trace_data.h` and the chunk naming in
   `mapped_memory_win.cc`. Reports from real projects are very welcome.
 - Tail snapshots taken while threads run are best effort: an event being written at that instant may be torn.
 - XenonRecomp output uses `PPC_FUNC_PROLOGUE()` instead. Include

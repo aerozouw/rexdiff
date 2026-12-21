@@ -43,6 +43,7 @@ class FuncStat:
     calls: int
     thread_mask: int = 0
     callers: List[int] = field(default_factory=list)  # guest return addresses
+    end: int = 0  # last instruction address, when the source records it (Xenia)
 
 
 @dataclass
@@ -263,7 +264,7 @@ def parse_xenia_chunk(data: bytes) -> List[FuncStat]:
     off = 0
     n = len(data)
     while off + XENIA_HEADER.size <= n:
-        (size, start, _end, _type, thread_use, calls, c0, c1, c2, c3) = XENIA_HEADER.unpack_from(
+        (size, start, end, _type, thread_use, calls, c0, c1, c2, c3) = XENIA_HEADER.unpack_from(
             data, off
         )
         if size == 0:
@@ -279,6 +280,7 @@ def parse_xenia_chunk(data: bytes) -> List[FuncStat]:
                     calls=calls,
                     thread_mask=thread_use,
                     callers=[c for c in (c0, c1, c2, c3) if c],
+                    end=end,
                 )
             )
         off += size

@@ -35,6 +35,9 @@ from .formats import FuncStat, Key, Run, make_key
 _MAPPING_RE = re.compile(r"\{\s*(0x[0-9A-Fa-f]+)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}")
 _SETFUNC_RE = re.compile(r"SetFunction\(\s*(0x[0-9A-Fa-f]+)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
 _SOURCE_GLOBS = ("*_init.cpp", "*_register.cpp", "ppc_func_mapping.cpp", "symbols.tsv")
+_RECOMP_GLOBS = ("*_recomp.*.cpp", "ppc_recomp.*.cpp")
+_DEFINE_RE = re.compile(r"^(?:DEFINE_REX_FUNC|PPC_FUNC_IMPL|PPC_WEAK_FUNC)\((?:__imp__)?([A-Za-z_][A-Za-z0-9_]*)\)", re.M)
+_BL_RE = re.compile(r"// bl 0x([0-9A-Fa-f]{1,8})\b")
 
 # Ghidra export columns, compared lower-case with spaces and underscores removed.
 _ADDR_COLUMNS = ("location", "address", "entrypoint", "entry", "start", "startaddress", "addr", "va")
@@ -65,6 +68,8 @@ class Symbols:
         self.name_to_addr: Dict[str, int] = {}
         self.addr_to_name: Dict[int, str] = {}
         self._starts: List[int] = []
+        # Static call graph from generated sources: callee start -> caller starts.
+        self.static_callers: Dict[int, set] = {}
 
     def __len__(self) -> int:
         return len(self.addr_to_name)
@@ -165,7 +170,30 @@ class Symbols:
                 raise FileNotFoundError(path)
             for f in files:
                 sym.add_file(f)
+            if path.is_dir():
+                recomp: List[Path] = []
+                for pattern in _RECOMP_GLOBS:
+                    recomp.extend(sorted(path.glob(pattern)))
+                    recomp.extend(sorted(path.glob(f"*/{pattern}")))
+                for f in recomp:
+                    sym.add_call_graph(f.read_text(encoding="utf-8", errors="replace"))
         return sym
+
+    def add_call_graph(self, text: str) -> None:
+        """Records `bl` edges of generated C++ (ReXGlue and XenonRecomp keep the
+        disassembly as comments), attributed to the function they sit in."""
+        defs = [(m.start(), m.group(1)) for m in _DEFINE_RE.finditer(text)]
+        for i, (pos, name) in enumerate(defs):
+            caller = self.name_to_addr.get(name) or _sub_address(name)
+            if not caller:
+                continue
+            end = defs[i + 1][0] if i + 1 < len(defs) else len(text)
+            for m in _BL_RE.finditer(text, pos, end):
+                self.static_callers.setdefault(int(m.group(1), 16), set()).add(caller)
+
+    def is_import(self, address: int) -> bool:
+        name = self.addr_to_name.get(address, "")
+        return name.startswith("__imp__")
 
     # ----------------------------------------------------------------- queries
 
@@ -209,6 +237,11 @@ def resolve_run(run: Run, symbols: Optional[Symbols]) -> None:
     if remap:
         for stream in run.threads.values():
             stream.keys = [remap.get(k, k) for k in stream.keys]
+
+
+def _sub_address(name: str) -> int:
+    m = re.fullmatch(r"sub_([0-9A-Fa-f]{8})", name)
+    return int(m.group(1), 16) if m else 0
 
 
 class Namer:

@@ -22,6 +22,15 @@ def _key_json(key: Key) -> Any:
 # --------------------------------------------------------------------------- coverage
 
 
+def _callers(m, namer: Namer, n: int = 3) -> str:
+    if not m.callers:
+        return "?"
+    text = ", ".join(namer.key(c) for c in m.callers[:n])
+    if len(m.callers) > n:
+        text += f" +{len(m.callers) - n}"
+    return text + (" [static]" if m.caller_source == "static" else "")
+
+
 def coverage_text(rep: CoverageReport, namer: Namer, top: int) -> str:
     out: List[str] = []
     w = out.append
@@ -33,15 +42,22 @@ def coverage_text(rep: CoverageReport, namer: Namer, top: int) -> str:
             f"note      : {rep.unresolved_ref + rep.unresolved_target} named functions have no "
             "address; pass --symbols <codegen output dir> to match them"
         )
+    for label, crashed in (("target", rep.target_crashed), ("reference", rep.ref_crashed)):
+        if crashed:
+            w(f"note      : the {label} run crashed, so everything after the crash is missing too. "
+              f"`rexdiff tail` on it shows where it stopped")
+    if rep.ignored_callers:
+        w(f"note      : {rep.ignored_callers} recorded caller values were outside guest code and were "
+          "ignored (Xenia's caller history is not guest addresses); callers come from the codegen "
+          "call graph instead, marked [static]")
     w("")
     frontier = rep.frontier
     w(f"FRONTIER - ran in reference, never in target, but a caller did run in target ({len(frontier)})")
     w("  This is where control flow split. Start here.")
     if not frontier:
-        w("  (none)")
+        w("  (none)" + ("" if namer.symbols else "  - pass --symbols <codegen output dir> for static callers"))
     for m in frontier[:top]:
-        callers = ", ".join(namer.key(c) for c in m.callers[:3]) or "?"
-        w(f"  {namer.key(m.key):<40} ref calls {m.ref_calls:>8}   called from {callers}")
+        w(f"  {namer.key(m.key):<40} ref calls {m.ref_calls:>8}   called from {_callers(m, namer)}")
     rest = [m for m in rep.missing if not m.frontier]
     w("")
     w(f"MISSING - ran in reference only, downstream of the frontier ({len(rest)})")
@@ -52,11 +68,26 @@ def coverage_text(rep: CoverageReport, namer: Namer, top: int) -> str:
     w("")
     w(f"EXTRA - ran in target only ({len(rep.extra)})")
     for m in rep.extra[:top]:
-        callers = ", ".join(namer.key(c) for c in m.callers[:3]) or "?"
-        w(f"  {namer.key(m.key):<40} target calls {m.ref_calls:>6}   called from {callers}")
+        w(f"  {namer.key(m.key):<40} target calls {m.ref_calls:>6}   called from {_callers(m, namer)}")
     if len(rep.extra) > top:
         w(f"  ... {len(rep.extra) - top} more")
     w("")
+    if rep.boundaries:
+        w(f"BOUNDARY DIFFERENCES - same code, different function start ({len(rep.boundaries)})")
+        w("  Not counted as missing. Reference start -> target start.")
+        for b in rep.boundaries[:top]:
+            w(f"  {namer.key(b.ref_key):<40} -> {namer.key(b.target_key):<28} calls {b.ref_calls} / {b.target_calls}")
+        if len(rep.boundaries) > top:
+            w(f"  ... {len(rep.boundaries) - top} more")
+        w("")
+    if rep.imports:
+        w(f"IMPORT THUNKS - seen on one side only ({len(rep.imports)})")
+        w("  Kernel/XAM thunks are SDK code in a ReXGlue port and are not instrumented.")
+        for m in rep.imports[:min(top, 8)]:
+            w(f"  {namer.key(m.key):<40} calls {m.ref_calls:>8}")
+        if len(rep.imports) > min(top, 8):
+            w(f"  ... {len(rep.imports) - min(top, 8)} more")
+        w("")
     w(f"CALL COUNT SHIFTS - largest ratio first ({len(rep.shifts)})")
     for s in rep.shifts[:top]:
         w(f"  {namer.key(s.key):<40} {s.ref_calls:>10} -> {s.target_calls:<10} (x{2 ** s.log2_ratio:.2f})")
@@ -70,6 +101,7 @@ def coverage_json(rep: CoverageReport, namer: Namer) -> Dict[str, Any]:
             "name": namer.key(m.key),
             "calls": m.ref_calls,
             "callers": [_key_json(c) for c in m.callers],
+            "caller_source": m.caller_source,
             "frontier": m.frontier,
         }
 
@@ -80,6 +112,13 @@ def coverage_json(rep: CoverageReport, namer: Namer) -> Dict[str, Any]:
         "target_functions": rep.target_total,
         "common": rep.common,
         "missing": [miss(m) for m in rep.missing],
+        "imports": [miss(m) for m in rep.imports],
+        "boundaries": [
+            {"reference": _key_json(b.ref_key), "target": _key_json(b.target_key),
+             "reference_calls": b.ref_calls, "target_calls": b.target_calls}
+            for b in rep.boundaries
+        ],
+        "ignored_callers": rep.ignored_callers,
         "extra": [miss(m) for m in rep.extra],
         "shifts": [
             {
@@ -287,7 +326,7 @@ def coverage_html(rep: CoverageReport, namer: Namer, top: int) -> str:
              "Control flow split at these call sites.</p>")
     b.append(table(
         [f"<tr><td class=mono>{_e(namer.key(m.key))}</td><td class=n>{m.ref_calls}</td>"
-         f"<td class=mono>{_e(', '.join(namer.key(c) for c in m.callers[:4]))}</td></tr>" for m in fr[:top]]
+         f"<td class=mono>{_e(_callers(m, namer, 4))}</td></tr>" for m in fr[:top]]
         or ["<tr><td colspan=3>none</td></tr>"],
         ["function", "reference calls", "called from (reference)"],
     ))
@@ -305,6 +344,17 @@ def coverage_html(rep: CoverageReport, namer: Namer, top: int) -> str:
         or ["<tr><td colspan=3>none</td></tr>"],
         ["function", "target calls", "called from (target)"],
     ))
+    if rep.boundaries:
+        b.append(f"<h2>Boundary differences <span class='tag'>{len(rep.boundaries)}</span></h2>")
+        b.append("<p class=hint>Same code under a different function start; not counted as missing.</p>")
+        b.append(table(
+            [f"<tr><td class=mono>{_e(namer.key(x.ref_key))}</td><td class=mono>{_e(namer.key(x.target_key))}</td>"
+             f"<td class=n>{x.ref_calls}</td><td class=n>{x.target_calls}</td></tr>" for x in rep.boundaries[:top]],
+            ["reference start", "target start", "reference calls", "target calls"],
+        ))
+    if rep.imports:
+        b.append(f"<h2>Import thunks, one side only <span class='tag'>{len(rep.imports)}</span></h2>")
+        b.append("<p class=hint>Kernel/XAM thunks are SDK code in a ReXGlue port and are not instrumented.</p>")
     b.append(f"<h2>Call count shifts <span class='tag'>{len(rep.shifts)}</span></h2>")
     b.append(table(
         [f"<tr><td class=mono>{_e(namer.key(s.key))}</td><td class=n>{s.ref_calls}</td><td class=n>{s.target_calls}</td>"
