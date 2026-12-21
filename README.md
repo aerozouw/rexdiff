@@ -44,7 +44,7 @@ rexdiff turns that into a diff:
 | `rexdiff cov REF TARGET` | rexdiff runs **or Xenia traces** | functions the target never reached, and the **frontier**: missing functions whose callers *did* run, so the split happened right there |
 | `rexdiff tail RUN` | one run with `REXDIFF_SEQ=tail` | the last N calls of every thread, dumped even on a crash |
 | `rexdiff info RUN` | any run | summary and busiest functions |
-| `rexdiff symbols DIR` | codegen output | `address<TAB>name` table |
+| `rexdiff symbols DIR [GHIDRA.csv]` | codegen output, optionally a Ghidra export | `address<TAB>name` table |
 
 Every analysis command can also write `--json` (for scripts and CI) and a self-contained `--html` report you can attach to an issue.
 
@@ -185,6 +185,11 @@ This is a debug build feature. Keep it behind a CMake option, and cap head mode 
   start-up races between runs.
 - `--args` also compares `r3`/`r4`/`r5`. Heap pointers usually differ between runs, so it is off by default.
   It is most useful for small integer state such as frame counters, enums and flags.
+- **Bring names from Ghidra.** Pass a Ghidra export to `--symbols` (or to `rexdiff symbols` to merge it
+  into one table) and reports show `FMOD::System::init (82A75558)` instead of `sub_82A75558`. Accepted:
+  a CSV saved from the Symbol Table or Functions window, any CSV with an address column and a name
+  column, or a `.txt` in the `ImportSymbolsScript` layout (`name address [f|l]`). Namespaces are joined,
+  only `Function` rows are kept, and Ghidra's own `FUN_xxxxxxxx` names never replace a real name.
 - Function boundaries in Xenia and in ReXGlue's analysis can differ. A function "missing"
   in one may be split or merged in the other. The frontier list is the most reliable starting point.
 
@@ -237,3 +242,5 @@ pemanggilnya, dan argumen r3–r5. Catatan itu lalu dibandingkan dengan build la
 atau dengan Xenia Canary, sehingga kamu langsung melihat **panggilan pertama yang menyimpang**,
 fungsi yang tidak pernah tercapai, dan panggilan terakhir sebelum crash. Pemasangannya cukup satu
 baris CMake (`rexdiff_enable(<project>_recompiled)`), tanpa mengubah ReXGlue atau kode hasil codegen.
+Nama fungsi hasil analisis Ghidra (CSV dari jendela Symbol Table atau Functions) bisa dipakai lewat
+`--symbols`, jadi laporan menampilkan `FMOD::System::init` alih-alih `sub_82A75558`.

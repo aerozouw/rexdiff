@@ -125,6 +125,73 @@ class SymbolTests(Tmp):
         self.assertEqual(Namer(sym, run).key(0x82000900), "GameMain (82000900)")
 
 
+class GhidraSymbolTests(Tmp):
+    def test_symbol_table_csv(self):
+        # Symbol Table window, File > Export > CSV (default columns).
+        csv_text = (
+            '\ufeff"Name","Location","Type","Namespace","Source","Reference Count","Offcut Ref Count"\n'
+            '"init","82a75558","Function","FMOD::System","USER_DEFINED","3","0"\n'
+            '"FUN_82000100","82000100","Function","Global","DEFAULT","1","0"\n'
+            '"thunk_FUN_82000200","ram:82000200","Function","Global","DEFAULT","1","0"\n'
+            '"GameMain","82000500","Function","Global","USER_DEFINED","1","0"\n'
+            '"LAB_82000510","82000510","Label","Global","DEFAULT","1","0"\n'
+            '"s_hello","82100000","Data Label","Global","DEFAULT","1","0"\n'
+        )
+        path = self.tmp / "ghidra_symbols.csv"
+        path.write_text(csv_text, encoding="utf-8")
+        sym = Symbols.load([path])
+        self.assertEqual(sym.name(0x82A75558), "FMOD::System::init")
+        self.assertEqual(sym.name(0x82000500), "GameMain")
+        self.assertEqual(sym.name(0x82000100), "sub_82000100")
+        self.assertEqual(sym.name(0x82000200), "sub_82000200")
+        self.assertIsNone(sym.name(0x82000510))  # labels are not function starts
+        self.assertIsNone(sym.name(0x82100000))
+        self.assertEqual(len(sym), 4)
+
+    def test_functions_window_csv_and_generic_columns(self):
+        path = self.tmp / "functions.csv"
+        path.write_text('"Name","Location","Function Signature","Function Size"\n'
+                        '"FMODInit","82a75558","undefined FMODInit(void)","120"\n', encoding="utf-8")
+        self.assertEqual(Symbols.load([path]).name(0x82A75558), "FMODInit")
+        other = self.tmp / "custom.csv"
+        other.write_text("entry_point,function_name\n0x82000300,Render\n", encoding="utf-8")
+        self.assertEqual(Symbols.load([other]).name(0x82000300), "Render")
+        junk = self.tmp / "junk.csv"
+        junk.write_text("a,b\n1,2\n", encoding="utf-8")
+        self.assertEqual(len(Symbols.load([junk])), 0)
+
+    def test_ghidra_names_do_not_replace_real_names(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / "game_init.cpp").write_text("{ 0x82000100, sub_82000100 },\n{ 0x82000500, GameMain },\n")
+        path = self.tmp / "ghidra.csv"
+        path.write_text('"Name","Location"\n"FUN_82000500","82000500"\n"PlayerUpdate","82000100"\n',
+                        encoding="utf-8")
+        sym = Symbols.load([out, path])
+        self.assertEqual(sym.name(0x82000500), "GameMain")     # FUN_ never wins over a real name
+        self.assertEqual(sym.name(0x82000100), "PlayerUpdate")  # a real name wins over sub_
+        self.assertEqual(Namer(sym).site(0x82000108), "PlayerUpdate (82000100)+0x8")
+
+    def test_import_symbols_txt(self):
+        path = self.tmp / "symbols.txt"
+        path.write_text("# name address type\nFMOD::System::init 82A75558 f\nloop_top 82A75560 l\n"
+                        "GameMain 0x82000500\n", encoding="utf-8")
+        sym = Symbols.load([path])
+        self.assertEqual(sym.name(0x82A75558), "FMOD::System::init")
+        self.assertEqual(sym.name(0x82000500), "GameMain")
+        self.assertIsNone(sym.name(0x82A75560))
+
+    def test_cli_symbols_merges_ghidra_csv(self):
+        src = self.tmp / "ppc_func_mapping.cpp"
+        src.write_text("{ 0x82000100, sub_82000100 },\n")
+        gh = self.tmp / "ghidra.csv"
+        gh.write_text('"Name","Location","Type","Namespace"\n"update","82000100","Function","Player"\n',
+                      encoding="utf-8")
+        rc, _ = run_cli("symbols", str(src), str(gh), "-o", str(self.tmp / "sym.tsv"))
+        self.assertEqual(rc, 0)
+        self.assertEqual((self.tmp / "sym.tsv").read_text(), "82000100\tPlayer::update\n")
+
+
 class DivergenceTests(Tmp):
     def runs(self, ref_threads, target_threads):
         a = load_run(write_rexdiff_run(self.tmp / "a", SLOTS, threads=ref_threads))
