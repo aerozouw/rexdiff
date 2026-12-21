@@ -119,6 +119,24 @@ run() { # run <name> <seq-mode> [VAR=value...]
     sed -n '1,/crash report/p' "$out.log" | tail -40
     sed -n '/crash report/,/end of crash report/p' "$out.log" | sed -n '2,4p'
     tail -5 "$out.log"
+    # For "invalid or unregistered function at guest address X": the ELF symbols around X.
+    for a in $(grep -aoE 'function at guest address 0x[0-9A-Fa-f]+' "$out.log" | grep -oE '0x[0-9A-Fa-f]+$' | sort -u); do
+      python3 - "$a" "${tc}nm" "$work/xex/probe.elf" "$proj/probe_manifest.toml" <<'PY'
+import re, subprocess, sys
+addr = int(sys.argv[1], 16)
+rows = []
+for line in subprocess.run([sys.argv[2], "-n", "-S", sys.argv[3]], capture_output=True, text=True).stdout.splitlines():
+    p = line.split()
+    if p and re.fullmatch(r"[0-9a-fA-F]{8}", p[0]):
+        rows.append((int(p[0], 16), line))
+before = [r for r in rows if r[0] <= addr][-4:]
+after = [r for r in rows if r[0] > addr][:2]
+listed = re.search(rf"^0x{addr:08X} =", open(sys.argv[4]).read(), re.M | re.I) is not None
+print(f"   ELF symbols around {addr:#010x} (in manifest: {'yes' if listed else 'no'}):")
+for _, line in before + after:
+    print("     " + line)
+PY
+    done
   fi
   ls "$out"
   return 0

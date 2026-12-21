@@ -11,8 +11,7 @@ and adds two things around it:
   no prologue count), the layout ReXGlue decodes in include/rex/ppc/image.h;
 * the PE exception data directory pointing at it (RVA from the image base, size in bytes).
 
-xsdk's kernel/XAM import thunks (named in imports/imports.txt) hold import records, not code, and
-get no entry.
+Functions are chosen as in elf_functions.py (import thunks left out, unsized symbols included).
 
     python xex_with_pdata.py XSDK NM ELF XEX [elf2xex options...]
 
@@ -21,35 +20,16 @@ XSDK is an xsdk checkout, NM the cross toolchain's nm (powerpc-xsdk-elf-nm).
 
 import importlib.util
 import struct
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from elf_functions import elf_functions, import_names  # noqa: E402
 
 PE_FILE_HEADER_BYTES = 20
 PE_OPTIONAL_DIRECTORIES_OFFSET = 96   # PE32: standard (28) + ImageBase (4) + Windows fields (64)
 IMAGE_DIRECTORY_ENTRY_EXCEPTION = 3
 TYPE_NO_HANDLER = 1
-
-
-def import_names(xsdk: str) -> set:
-    names = set()
-    for line in (Path(xsdk) / "imports" / "imports.txt").read_text().splitlines():
-        fields = line.split("#", 1)[0].split()
-        if len(fields) >= 3:
-            names.add(fields[2])
-    return names
-
-
-def functions(nm: str, elf: str, skip: set):
-    out = subprocess.run([nm, "-S", "--defined-only", elf], check=True, capture_output=True, text=True).stdout
-    found = {}
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) == 4 and parts[2] in ("T", "t", "W") and parts[3] not in skip:
-            address, size = int(parts[0], 16), int(parts[1], 16)
-            if size >= 4 and address not in found:
-                found[address] = size
-    return sorted(found.items())
 
 
 def main() -> int:
@@ -61,8 +41,8 @@ def main() -> int:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    funcs = functions(nm, elf, import_names(xsdk))
-    table = b"".join(struct.pack(">II", a, (TYPE_NO_HANDLER << 30) | ((size // 4) << 8)) for a, size in funcs)
+    funcs = elf_functions(nm, elf, import_names(str(Path(xsdk) / "imports" / "imports.txt")))
+    table = b"".join(struct.pack(">II", a, (TYPE_NO_HANDLER << 30) | ((size // 4) << 8)) for a, size, _ in funcs)
     placed = {}
 
     read_elf, pe_headers = mod.read_elf, mod.pe_headers
