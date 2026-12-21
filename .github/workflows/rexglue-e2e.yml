@@ -53,7 +53,7 @@ jobs:
 
       - name: Build toolchain
         if: steps.cache.outputs.cache-hit != 'true'
-        run: PREFIX=$HOME/xsdk-gcc WORK=$RUNNER_TEMP/xsdk-gcc-work JOBS=$(nproc) xsdk/tools/toolchain/build.sh
+        run: PREFIX=$HOME/xsdk-gcc WORK=$RUNNER_TEMP/xsdk-gcc-work JOBS=$(nproc) bash xsdk/tools/toolchain/build.sh
 
       - name: Keep toolchain logs
         if: failure()
