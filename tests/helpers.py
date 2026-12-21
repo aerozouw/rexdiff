@@ -16,6 +16,8 @@ def write_rexdiff_run(
     mode: str = "head",
     meta: Dict[str, str] = None,
     block: int = 3,
+    counts_file: bool = True,
+    version: int = 2,
 ) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     calls = dict(calls or {})
@@ -30,11 +32,17 @@ def write_rexdiff_run(
         lines.append(
             f"{slot}\t{addr:08X}\t{name}\t{calls.get(slot, 0)}\t1\t" + ",".join(f"{c:08X}" for c in cs)
         )
-    (directory / "counts.tsv").write_text("\n".join(lines) + "\n")
+    if counts_file:
+        (directory / "counts.tsv").write_text("\n".join(lines) + "\n")
     if threads is not None:
         name = "seq.rxs" if mode == "head" else "tail.rxs"
         with open(directory / name, "wb") as f:
-            f.write(struct.pack("<IIII", 0x53445852, 1, 1 if mode == "head" else 2, 0))
+            f.write(struct.pack("<IIII", 0x53445852, version, 1 if mode == "head" else 2, 0))
+            if version >= 2:
+                for slot, (addr, nm) in enumerate(slots):
+                    raw = nm.encode() + b"\0"
+                    raw += b"\0" * (-len(raw) % 4)
+                    f.write(struct.pack("<IIII", 0xFFFFFFFF, 8 + len(raw), slot, addr) + raw)
             # Interleave blocks of `block` events across threads like the runtime does.
             pos = {t: 0 for t in threads}
             while any(pos[t] < len(threads[t]) for t in threads):

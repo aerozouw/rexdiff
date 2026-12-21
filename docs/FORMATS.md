@@ -28,19 +28,26 @@ The file is rewritten atomically (`counts.tsv.tmp` then rename).
 
 ```
 header   u32 magic = 0x53445852 ("RXDS")
-         u32 version = 1
+         u32 version = 2 (1 has no name blocks)
          u32 mode    = 1 (head) | 2 (tail)
          u32 reserved
 blocks   repeated until end of file:
          u32 thread_index
          u32 count
          count x event
-event    u32 slot   (id in counts.tsv)
+name     block with thread_index = 0xFFFFFFFF; count is then the payload size in bytes:
+         u32 slot
+         u32 address (0 for a named function)
+         name, NUL-terminated, zero-padded to a multiple of 4
+event    u32 slot   (id in counts.tsv and in the name blocks)
          u32 lr     (guest return address)
          u64 r3
          u64 r4
          u64 r5     (32 bytes total)
 ```
+
+A slot's name block is written before its first event, so a sequence file can be read without
+`counts.tsv`, as after a crash. Tail files carry the name blocks of every slot first.
 
 Blocks of different threads are interleaved in the order they were flushed. Events of one thread are always in call order. In tail mode the blocks of each thread run oldest to newest. A file cut short by a hard kill is valid up to its last complete event.
 

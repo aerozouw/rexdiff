@@ -21,11 +21,12 @@ import sys
 from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 Key = Union[int, str]
 
 SEQ_MAGIC = 0x53445852  # "RXDS"
+NAME_BLOCK = 0xFFFFFFFF  # v2: {u32 slot, u32 address, name NUL, pad} records
 EVENT_SIZE = 32
 XENIA_HEADER = struct.Struct("<IIIIQQ4I")  # 48 bytes, see xenia/cpu/function_trace_data.h
 
@@ -120,6 +121,28 @@ def _read_meta(path: Path) -> Dict[str, str]:
     return meta
 
 
+def read_seq_names(path: Path) -> Dict[int, Tuple[int, str]]:
+    """Slot id -> (address, name) from the name records of a v2 sequence file."""
+    data = path.read_bytes()
+    names: Dict[int, Tuple[int, str]] = {}
+    if len(data) < 16 or struct.unpack_from("<I", data, 0)[0] != SEQ_MAGIC:
+        return names
+    off, n = 16, len(data)
+    while off + 8 <= n:
+        tidx, count = struct.unpack_from("<II", data, off)
+        off += 8
+        if tidx == NAME_BLOCK:
+            if off + count > n or count < 8:
+                break
+            slot, addr = struct.unpack_from("<II", data, off)
+            raw = data[off + 8: off + count]
+            names[slot] = (addr, raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
+            off += count
+        else:
+            off += count * EVENT_SIZE
+    return names
+
+
 def read_seq(path: Path, slot_keys: Dict[int, Key]) -> Dict[int, ThreadStream]:
     data = path.read_bytes()
     if len(data) < 16:
@@ -127,7 +150,7 @@ def read_seq(path: Path, slot_keys: Dict[int, Key]) -> Dict[int, ThreadStream]:
     magic, version, _mode, _ = struct.unpack_from("<IIII", data, 0)
     if magic != SEQ_MAGIC:
         raise FormatError(f"{path}: not a rexdiff sequence file")
-    if version != 1:
+    if version not in (1, 2):
         raise FormatError(f"{path}: unsupported version {version}")
     threads: Dict[int, ThreadStream] = {}
     off = 16
@@ -135,6 +158,9 @@ def read_seq(path: Path, slot_keys: Dict[int, Key]) -> Dict[int, ThreadStream]:
     while off + 8 <= n_bytes:
         tidx, count = struct.unpack_from("<II", data, off)
         off += 8
+        if tidx == NAME_BLOCK:
+            off += count
+            continue
         end = off + count * EVENT_SIZE
         if end > n_bytes:
             # Truncated by a hard kill: keep the whole events that made it.
@@ -158,12 +184,31 @@ def read_seq(path: Path, slot_keys: Dict[int, Key]) -> Dict[int, ThreadStream]:
     return threads
 
 
+def _seq_file(directory: Path) -> Optional[Tuple[Path, str]]:
+    for name, mode in (("seq.rxs", "head"), ("tail.rxs", "tail")):
+        if (directory / name).exists():
+            return directory / name, mode
+    return None
+
+
 def load_rexdiff(directory: Path) -> Run:
     counts = directory / "counts.tsv"
-    if not counts.exists():
+    seq = _seq_file(directory)
+    if counts.exists():
+        by_id = _read_counts(counts)
+    elif seq is not None:
+        # The run died before its first dump; the sequence file names its own slots (v2).
+        by_id = {
+            slot: FuncStat(key=make_key(addr, name), address=addr, name=name, calls=0)
+            for slot, (addr, name) in read_seq_names(seq[0]).items()
+        }
+        if not by_id:
+            raise FormatError(f"{directory}: no counts.tsv, and {seq[0].name} carries no names (v1 file)")
+    else:
         raise FormatError(f"{directory}: no counts.tsv (is this a rexdiff output directory?)")
-    by_id = _read_counts(counts)
     run = Run(path=directory, kind="rexdiff", meta=_read_meta(directory / "meta.txt"))
+    if not counts.exists():
+        run.meta.setdefault("note", "no counts.tsv; counts rebuilt from the sequence")
     for stat in by_id.values():
         prev = run.funcs.get(stat.key)
         if prev is None:
@@ -173,12 +218,17 @@ def load_rexdiff(directory: Path) -> Run:
             prev.thread_mask |= stat.thread_mask
             prev.callers.extend(stat.callers)
     slot_keys = {slot: stat.key for slot, stat in by_id.items()}
-    for name, mode in (("seq.rxs", "head"), ("tail.rxs", "tail")):
-        p = directory / name
-        if p.exists():
-            run.seq_mode = mode
-            run.threads = read_seq(p, slot_keys)
-            break
+    if seq is not None:
+        run.seq_mode = seq[1]
+        run.threads = read_seq(seq[0], slot_keys)
+        if not counts.exists():
+            for stream in run.threads.values():
+                for key, lr in zip(stream.keys, stream.lr):
+                    stat = run.funcs.get(key)
+                    if stat is not None:
+                        stat.calls += 1
+                        if lr and lr not in stat.callers[-4:]:
+                            stat.callers = (stat.callers + [lr])[-4:]
     return run
 
 
@@ -259,7 +309,8 @@ def load_run(path: Union[str, Path], kind: str = "auto") -> Run:
     p = Path(path)
     if kind in ("auto", "rexdiff") and p.is_file() and p.name == "counts.tsv":
         return load_rexdiff(p.parent)
-    if kind == "rexdiff" or (kind == "auto" and p.is_dir() and (p / "counts.tsv").exists()):
+    looks_rexdiff = p.is_dir() and ((p / "counts.tsv").exists() or _seq_file(p) is not None)
+    if kind == "rexdiff" or (kind == "auto" and looks_rexdiff):
         return load_rexdiff(p)
     if kind in ("auto", "xenia"):
         return load_xenia(p)

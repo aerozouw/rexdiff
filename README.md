@@ -112,10 +112,13 @@ rexdiff tail runs/crash -s out/ -n 40
 ```
 
 Tail mode keeps the last `REXDIFF_TAIL` calls of every thread in a ring buffer and writes them
-on exit, every `REXDIFF_DUMP_INTERVAL` ms, and, with the fault handler on, at the moment of the crash.
+on exit, every `REXDIFF_DUMP_INTERVAL` ms, and at the moment of a crash. ReXGlue reports an
+unhandled error (an unresolved call, an unimplemented instruction, an uncaught exception) and then
+calls `abort()`, which rexdiff catches by default. `REXDIFF_FAULT_HANDLER=1` adds hardware faults.
 
 > **Fault handler caveat.** ReXGlue installs its own fault handlers (SEH emulation, memory
-> access handling, crash reporting). rexdiff's handler is therefore **off by default**. When
+> access handling, crash reporting). rexdiff's SIGSEGV/SIGBUS/SIGILL/SIGFPE handler is therefore
+> **off by default** (its SIGABRT handler is on, and ReXGlue's crash report still prints after it). When
 > enabled, it dumps once, restores the previous handler and returns, so the fault re-runs under
 > its real owner. If your title relies on access-violation handling during normal play, the
 > first handled fault will trigger the dump. Use the periodic dump instead in that case.
@@ -153,7 +156,8 @@ Xenia's trace carries counts and the last four callers per function, not call or
 | `REXDIFF_TAIL` | `65536` | tail mode: calls kept per thread |
 | `REXDIFF_FLUSH_EVERY` | `256` | head mode: per-thread buffer size before a write |
 | `REXDIFF_DUMP_INTERVAL` | `2000` | ms between periodic dumps (`0` = exit only) |
-| `REXDIFF_FAULT_HANDLER` | `0` | dump on SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT (SIGABRT only on Windows) |
+| `REXDIFF_ABORT_HANDLER` | `1` | dump on SIGABRT, which is how ReXGlue's crash path ends; `0` turns it off |
+| `REXDIFF_FAULT_HANDLER` | `0` | also dump on SIGSEGV/SIGBUS/SIGILL/SIGFPE (POSIX only) |
 | `REXDIFF_DISABLE` | `0` | turn the instrumentation off without rebuilding |
 
 Output files: `counts.tsv` (always), `seq.rxs` or `tail.rxs`, and `meta.txt`.
@@ -197,7 +201,11 @@ This is a debug build feature. Keep it behind a CMake option, and cap head mode 
 
 rexdiff 0.1 is new. Please read this before relying on it.
 
-- **Tested:** the runtime with GCC 13 and Clang 18 on Linux x86-64, through CMake with both PCH and
+- **Tested on a real ReXGlue v0.15.0 build** of xsdk homebrew (see [TESTING.md](TESTING.md)):
+  CMake integration, capture, crash dump next to ReXGlue's crash report, `tail` naming the
+  crashing function, no false divergence between identical runs, and `seq` locating a changed
+  hook to the exact call.
+- **Also tested:** the runtime with GCC 13 and Clang 18 on Linux x86-64, through CMake with both PCH and
   `CMAKE_DISABLE_PRECOMPILE_HEADERS`, against a test program that reproduces ReXGlue's
   `DEFINE_REX_FUNC` / `REX_FUNC_PROLOGUE` / `PPCContext` layout (`tests/e2e`). The test suite
   locates an injected logic bug, finds the crashing call, and checks the Xenia reader against the
@@ -205,8 +213,8 @@ rexdiff 0.1 is new. Please read this before relying on it.
 - **Compile-checked** against the real headers: `rex_prologue.h` with ReXGlue's
   `include/rex/ppc/context.h` (Clang 18, C++23), and `xenon_prologue.h` with XenonRecomp's
   `XenonUtils/ppc_context.h`; both record correctly.
-- **Not yet tested on a real ReXGlue title build, on Windows/MSVC-ABI Clang, or against a real Xenia
-  trace file.** The Xenia reader follows `xenia/cpu/function_trace_data.h` and the chunk naming in
+- **Not yet tested on a retail title, with several guest threads on real recompiled code, on
+  Windows/MSVC-ABI Clang, on Android, or against a real Xenia trace file.** The Xenia reader follows `xenia/cpu/function_trace_data.h` and the chunk naming in
   `mapped_memory_win.cc`. Reports from real projects are very welcome.
 - Tail snapshots taken while threads run are best effort: an event being written at that instant may be torn.
 - XenonRecomp output uses `PPC_FUNC_PROLOGUE()` instead. Include

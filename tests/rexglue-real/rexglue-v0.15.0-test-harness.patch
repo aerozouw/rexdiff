@@ -1,0 +1,30 @@
+diff --git a/src/codegen/instruction_dispatch.cpp b/src/codegen/instruction_dispatch.cpp
+index 4a98e5f..e10f9f8 100644
+--- a/src/codegen/instruction_dispatch.cpp
++++ b/src/codegen/instruction_dispatch.cpp
+@@ -279,6 +279,8 @@ static const std::unordered_map<int, Builder>& GetDispatchTable() {
+       {PPC_INST_NOP, Build<PPC_INST_NOP>},
+       {PPC_INST_ATTN, Build<PPC_INST_ATTN>},
+       {PPC_INST_SYNC, Build<PPC_INST_SYNC>},
++      // rexdiff test harness: GCC-built homebrew uses isync in its atomics; a full fence is safe.
++      {PPC_INST_ISYNC, Build<PPC_INST_SYNC>},
+       {PPC_INST_LWSYNC, Build<PPC_INST_LWSYNC>},
+       {PPC_INST_EIEIO, Build<PPC_INST_EIEIO>},
+       {PPC_INST_DB16CYC, Build<PPC_INST_DB16CYC>},
+diff --git a/src/codegen/phase_register.cpp b/src/codegen/phase_register.cpp
+index b47a77e..40e3be0 100644
+--- a/src/codegen/phase_register.cpp
++++ b/src/codegen/phase_register.cpp
+@@ -733,7 +733,11 @@ u32 FindRestoreHelper(const AnalysisState& state, const MillicodeEntry& entry) {
+   u32 pdata_size = binary.GetExceptionDirectorySize();
+ 
+   if (pdata_size == 0) {
+-    return Err(ErrorCategory::kFormat, "Exception DataDirectory not found (size=0)");
++    // rexdiff test harness: GCC-built homebrew (xsdk) ships no .pdata. Analysis then starts from
++    // the entry point and the manifest's [functions] alone.
++    REXCG_WARN("No exception directory (.pdata); discovering functions from the entry point and "
++               "the manifest only");
++    return Ok();
+   }
+ 
+   auto* pdata_section = binary.FindSection(pdata_addr);

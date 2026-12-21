@@ -18,8 +18,10 @@
 //   REXDIFF_TAIL=<n>           tail mode: events kept per thread (default 65536)
 //   REXDIFF_FLUSH_EVERY=<n>    head mode: per-thread buffer size (default 256)
 //   REXDIFF_DUMP_INTERVAL=<ms> periodic counts/tail dump, 0 = only at exit (default 2000)
-//   REXDIFF_FAULT_HANDLER=1    opt-in: dump on SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT,
-//                              then hand the fault back to the previous handler.
+//   REXDIFF_ABORT_HANDLER=0    don't dump on SIGABRT (on by default: abort() only ends a
+//                              process, and ReXGlue's crash path ends in abort)
+//   REXDIFF_FAULT_HANDLER=1    opt-in: also dump on SIGSEGV/SIGBUS/SIGILL/SIGFPE, then hand
+//                              the fault back to the previous handler.
 //
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
@@ -48,7 +50,7 @@
 #define REXDIFF_CONSTINIT
 #endif
 
-#define REXDIFF_VERSION 1
+#define REXDIFF_VERSION 2
 
 namespace rexdiff {
 
@@ -87,6 +89,7 @@ struct State {
   size_t flush_every = 256;
   unsigned dump_interval_ms = 2000;
   bool fault_handler = false;
+  bool abort_handler = true;
   std::string out_dir = "rexdiff_out";
   std::vector<Slot*> slots;
   std::vector<ThreadLog*> logs;
@@ -245,6 +248,7 @@ inline void Record(uint32_t slot, uint32_t lr, uint64_t r3, uint64_t r4, uint64_
 }
 
 void Init();  // defined below Slot
+void OnRegisteredLocked(const Slot* slot);  // defined below Slot
 
 }  // namespace detail
 
@@ -295,6 +299,7 @@ class Slot {
     id_ = uint32_t(st.slots.size());
     address_ = detail::ParseAddress(name_);
     st.slots.push_back(this);
+    detail::OnRegisteredLocked(this);
     registered_.store(true, std::memory_order_release);
   }
 
@@ -309,6 +314,29 @@ class Slot {
 };
 
 namespace detail {
+
+constexpr uint32_t kNameBlock = 0xFFFFFFFFu;
+
+// A name record makes a sequence file readable on its own, even when the run
+// died before counts.tsv was written: {u32 slot, u32 address, name, NUL, pad to 4}.
+inline void WriteNameBlock(FILE* f, const Slot* slot) {
+  if (!f)
+    return;
+  const char* name = DisplayName(slot->name());
+  const size_t len = std::strlen(name) + 1;
+  const size_t payload = 8 + ((len + 3) & ~size_t(3));
+  const uint32_t header[4] = {kNameBlock, uint32_t(payload), slot->id(), slot->address()};
+  std::fwrite(header, sizeof(header), 1, f);
+  std::fwrite(name, 1, len, f);
+  static const char zeros[4] = {};
+  std::fwrite(zeros, 1, payload - 8 - len, f);
+}
+
+inline void OnRegisteredLocked(const Slot* slot) {
+  State& st = state();
+  if (st.seq == SeqMode::kHead && st.seq_file)
+    WriteNameBlock(st.seq_file, slot);
+}
 
 inline void WriteCountsLocked() {
   State& st = state();
@@ -336,6 +364,8 @@ inline void WriteTailLocked() {
   if (!f)
     return;
   WriteSeqHeader(f, 2);
+  for (const Slot* slot : st.slots)
+    WriteNameBlock(f, slot);
   for (ThreadLog* log : st.logs) {
     const size_t cap = log->buf.size();
     if (log->total < cap) {
@@ -408,9 +438,11 @@ inline void FaultHandler(int sig, siginfo_t*, void*) {
     raise(sig);
 }
 
-inline void InstallFaultHandlers() {
+inline void InstallFaultHandlers(bool faults, bool abort_signal) {
   const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
   for (int sig : sigs) {
+    if (sig == SIGABRT ? !abort_signal : !faults)
+      continue;
     struct sigaction sa;
     std::memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = FaultHandler;
@@ -437,7 +469,10 @@ inline void AbortHandler(int sig) {
   std::signal(sig, g_prev_abort ? g_prev_abort : SIG_DFL);
   std::raise(sig);
 }
-inline void InstallFaultHandlers() { g_prev_abort = std::signal(SIGABRT, AbortHandler); }
+inline void InstallFaultHandlers(bool, bool abort_signal) {
+  if (abort_signal)
+    g_prev_abort = std::signal(SIGABRT, AbortHandler);
+}
 #endif
 
 inline void AtExit() {
@@ -473,6 +508,8 @@ inline void Init() {
   st.flush_every = std::max<size_t>(1, size_t(EnvU64("REXDIFF_FLUSH_EVERY", st.flush_every)));
   st.dump_interval_ms = unsigned(EnvU64("REXDIFF_DUMP_INTERVAL", st.dump_interval_ms));
   st.fault_handler = EnvU64("REXDIFF_FAULT_HANDLER", 0) != 0;
+  // abort() only ever ends a process, so catching it is safe by default.
+  st.abort_handler = EnvU64("REXDIFF_ABORT_HANDLER", 1) != 0;
 
   std::error_code ec;
   std::filesystem::create_directories(st.out_dir, ec);
@@ -489,8 +526,8 @@ inline void Init() {
     std::filesystem::remove(OutPath("tail.rxs"), ec);
 
   std::atexit(AtExit);
-  if (st.fault_handler)
-    InstallFaultHandlers();
+  if (st.fault_handler || st.abort_handler)
+    InstallFaultHandlers(st.fault_handler, st.abort_handler);
   if (st.dump_interval_ms != 0) {
     // A title often leaves through a path that skips atexit, so dump on a timer too.
     std::thread([] {

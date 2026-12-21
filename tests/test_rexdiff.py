@@ -69,6 +69,21 @@ class FormatTests(Tmp):
         self.assertEqual(run.seq_mode, "tail")
         self.assertTrue(run.crashed)
 
+    def test_crashed_run_without_counts(self):
+        # The runtime died before its first dump: names come from the v2 sequence file.
+        threads = {0: [ev(0, lr=0x82000010), ev(1, lr=0x82000110), ev(1, lr=0x82000114)]}
+        write_rexdiff_run(self.tmp / "r", SLOTS, threads=threads, counts_file=False)
+        run = load_run(self.tmp / "r")
+        self.assertEqual(run.funcs[0x82000200].calls, 2)
+        self.assertEqual(run.funcs[0x82000200].callers, [0x82000110, 0x82000114])
+        self.assertEqual(run.threads[0].keys, [0x82000100, 0x82000200, 0x82000200])
+        self.assertIn("note", run.meta)
+
+    def test_v1_sequence_without_counts_is_an_error(self):
+        write_rexdiff_run(self.tmp / "r", SLOTS, threads={0: [ev(0)]}, counts_file=False, version=1)
+        with self.assertRaises(FormatError):
+            load_run(self.tmp / "r")
+
     def test_bad_sequence_magic(self):
         d = write_rexdiff_run(self.tmp / "r", SLOTS, threads={0: [ev(0)]})
         (d / "seq.rxs").write_bytes(b"NOPE" + b"\0" * 20)
