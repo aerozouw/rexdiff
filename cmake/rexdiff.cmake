@@ -28,6 +28,21 @@ set(REXDIFF_INCLUDE_DIR "${REXDIFF_ROOT}/include")
 function (rexdiff_enable target)
   cmake_parse_arguments(_rexdiff "" "PCH" "" ${ARGN})
   if (NOT TARGET ${target})
+    # ReXGlue 0.15+ runs codegen during the build. On the first configure of a fresh tree,
+    # <output>/sources.cmake is still empty, so rexglue_setup_target() creates no
+    # <project>_recompiled target yet. Codegen then fills sources.cmake, which is a configure
+    # dependency, so the build files are regenerated (Ninja does this before compiling anything)
+    # and this call runs again with the target present. Only fail when there is generated code
+    # and still no target, which means rexdiff_enable() came before rexglue_setup_target().
+    # rexglue_project() always sets these two; the sources list itself is unset (not empty)
+    # when there are no sources, since set(VAR ${empty}) unsets VAR.
+    get_property(_rexdiff_rexglue_project GLOBAL PROPERTY REXGLUE_PROJECT_NAME)
+    if ((_rexdiff_rexglue_project OR DEFINED REXGLUE_ENTRYPOINT_INCLUDE_DIR)
+        AND NOT REXGLUE_ENTRYPOINT_GENERATED_SOURCES)
+      message(STATUS "rexdiff: '${target}' does not exist yet (codegen has not run); "
+                     "it is instrumented when the build regenerates after codegen")
+      return ()
+    endif ()
     message(FATAL_ERROR "rexdiff_enable: target '${target}' does not exist. "
                         "Call it after rexglue_setup_target().")
   endif ()

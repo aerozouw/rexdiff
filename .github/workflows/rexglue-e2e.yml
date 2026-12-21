@@ -166,5 +166,6 @@ jobs:
           path: |
             ${{ runner.temp }}/e2e/reports
             ${{ runner.temp }}/e2e/runs/*.log
+            ${{ runner.temp }}/e2e/*.log
             ${{ runner.temp }}/e2e/probe/probe_manifest.toml
           retention-days: 14

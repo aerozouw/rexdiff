@@ -48,8 +48,15 @@ grep -c ' = { size' "$proj/probe_manifest.toml"
 
 step "3. codegen + build (Release)"
 cd "$proj"
-cmake --preset linux-amd64 -DCMAKE_PREFIX_PATH="$rexglue" 2>&1 | tail -5
-cmake --build out/build/linux-amd64 --config Release 2>&1 | tail -20
+# Full logs are kept; only their ends are printed, and more of them when a step fails.
+logged() { # logged <log> <command...>
+  local log=$1; shift
+  if "$@" > "$log" 2>&1; then tail -8 "$log"; else tail -80 "$log"; echo "FAILED: $* (log: $log)"; exit 1; fi
+}
+logged "$work/configure.log" cmake --preset linux-amd64 -DCMAKE_PREFIX_PATH="$rexglue"
+grep -a 'rexdiff:' "$work/configure.log" || true
+logged "$work/build.log" cmake --build out/build/linux-amd64 --config Release
+grep -a 'rexdiff:' "$work/build.log" || true
 exe=$(find out/build/linux-amd64 -type f -name probe -perm -u+x | head -1)
 gen=$(dirname "$(find . -name 'probe_init.cpp' -not -path './out/*' | head -1)")
 echo "program: $exe"

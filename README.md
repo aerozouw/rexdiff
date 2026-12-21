@@ -43,7 +43,7 @@ rexdiff turns that into a diff:
 | `rexdiff seq REF TARGET` | two rexdiff runs with `REXDIFF_SEQ=head` | first call where each guest thread diverges, with context on both sides and a resync point |
 | `rexdiff cov REF TARGET` | rexdiff runs **or Xenia traces** | functions the target never reached, and the **frontier**: missing functions whose callers *did* run, so the split happened right there |
 | `rexdiff tail RUN` | one run with `REXDIFF_SEQ=tail` | the last N calls of every thread, dumped even on a crash |
-| `rexdiff info RUN` | any run | summary and busiest functions |
+| `rexdiff info RUN` | any run | summary and busiest functions (names with `-s`) |
 | `rexdiff symbols DIR` | codegen output | `address<TAB>name` table |
 
 Every analysis command can also write `--json` (for scripts and CI) and a self-contained `--html` report you can attach to an issue.
@@ -85,6 +85,10 @@ registration on first call). On every call it bumps a counter, records the calle
    `rexdiff_enable` appends the hook to the target's precompiled headers, so it comes after
    the project PCH. With `CMAKE_DISABLE_PRECOMPILE_HEADERS` it force-includes both headers in
    the same order instead.
+
+   ReXGlue 0.15+ runs codegen during the build, so on the first configure of a fresh tree
+   `<project>_recompiled` does not exist yet. `rexdiff_enable` then only prints a note; the build
+   runs codegen, regenerates (Ninja, as in ReXGlue's presets) and instruments the target then.
 
 3. Build with `-DMYGAME_REXDIFF=ON` and run twice:
 

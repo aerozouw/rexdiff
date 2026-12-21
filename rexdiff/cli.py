@@ -80,7 +80,9 @@ def cmd_tail(args) -> int:
 
 
 def cmd_info(args) -> int:
-    run = load_run(args.run, args.kind)
+    sym = _symbols(args.symbols)
+    run = _load(args.run, args.kind, sym)
+    namer = Namer(sym, run) if sym else None
     calls = sum(s.calls for s in run.funcs.values())
     ran = sum(1 for s in run.funcs.values() if s.calls)
     print(f"run        : {run.label}")
@@ -94,8 +96,8 @@ def cmd_info(args) -> int:
         print(f"meta.{k:<6}: {v}")
     if run.funcs:
         print("busiest    :")
-        for s in sorted(run.funcs.values(), key=lambda s: -s.calls)[: args.top]:
-            print(f"  {s.calls:>12}  {s.name}")
+        for key, s in sorted(run.funcs.items(), key=lambda kv: -kv[1].calls)[: args.top]:
+            print(f"  {s.calls:>12}  {namer.key(key) if namer else s.name}")
     return 0
 
 
@@ -160,6 +162,8 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("run")
     i.add_argument("--kind", choices=("auto", "rexdiff", "xenia"), default="auto")
     i.add_argument("--top", type=int, default=10)
+    i.add_argument("-s", "--symbols", action="append", metavar="PATH",
+                   help="codegen output dir, symbols.tsv or a Ghidra export, for names (repeatable)")
     i.set_defaults(func=cmd_info)
 
     y = sub.add_parser("symbols", help="extract an address/name table from recompiler output")
