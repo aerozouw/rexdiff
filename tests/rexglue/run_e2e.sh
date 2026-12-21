@@ -42,6 +42,16 @@ mkdir -p "$proj/assets"
 cp "$work/xex/default.xex" "$proj/assets/default.xex"
 python3 "$here/functions_from_elf.py" "${tc}nm" "$work/xex/probe.elf" "$xsdk/imports/imports.txt" \
   >> "$proj/probe_manifest.toml"
+# ReXGlue 0.15 (and main as of 2026-12-21) defines the entry point function as xstart, but guest
+# code that calls or branches to it refers to sub_<entry> (FunctionNode::GetSymbol has no entry
+# point case), which is then undefined at link time. xsdk's start-up code has such a branch.
+entry=$(python3 -c 'import struct,sys; print("%08X" % struct.unpack_from(">I", open(sys.argv[1], "rb").read(28), 24)[0])' \
+  "$work/xex/probe.elf")
+cat >> "$proj/src/probe_hooks.cpp" <<EOF
+
+// Workaround for ReXGlue 0.15: calls to the entry point use sub_$entry, the definition is xstart.
+extern "C" REX_FUNC(sub_$entry) { xstart(ctx, base); }
+EOF
 cat >> "$proj/CMakeLists.txt" <<EOF
 
 # rexdiff end-to-end test
