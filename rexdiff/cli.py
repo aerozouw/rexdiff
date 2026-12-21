@@ -122,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     def common(sp, symbols=True):
         if symbols:
             sp.add_argument("-s", "--symbols", action="append", metavar="PATH",
-                            help="codegen output dir, <project>_init.cpp, ppc_func_mapping.cpp or symbols.tsv (repeatable)")
+                            help="codegen output dir, <project>_init.cpp, ppc_func_mapping.cpp, symbols.tsv, or a Ghidra .csv/.txt export (repeatable)")
         sp.add_argument("--json", metavar="FILE", help="also write JSON ('-' for stdout)")
         sp.add_argument("--html", metavar="FILE", help="also write a self-contained HTML report")
         sp.add_argument("-q", "--quiet", action="store_true", help="no text report on stdout")
@@ -167,7 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     i.set_defaults(func=cmd_info)
 
     y = sub.add_parser("symbols", help="extract an address/name table from recompiler output")
-    y.add_argument("sources", nargs="+", help="codegen output dirs or files")
+    y.add_argument("sources", nargs="+", help="codegen output dirs or files, Ghidra .csv/.txt exports")
     y.add_argument("-o", "--output", default="symbols.tsv")
     y.set_defaults(func=cmd_symbols)
     return p

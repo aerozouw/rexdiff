@@ -6,6 +6,17 @@ Sources understood (all plain text, scanned with regular expressions):
 * ReXGlue ``<project>_register.cpp``  ``registrar->SetFunction(0x82010000, Name);``
 * XenonRecomp ``ppc_func_mapping.cpp`` ``{ 0x82010000, sub_82010000 },``
 * a ``symbols.tsv`` written by ``rexdiff symbols`` (``address<TAB>name``)
+* Ghidra exports, so reports show names recovered by reverse engineering
+  (``FMOD::System::init`` instead of ``sub_82A75558``):
+
+  - a ``.csv`` saved from the Symbol Table or Functions window ("Export > CSV"), or any
+    CSV with an address column (``Location``, ``Address``, ``Entry Point``...) and a name
+    column (``Name``, ``Label``, ``Symbol``...). A ``Namespace`` column is joined into the
+    name, and when a ``Type`` column is present only ``Function`` rows are kept;
+  - a ``.txt`` in the ``ImportSymbolsScript`` layout, ``name address [f|l]`` per line.
+
+  Ghidra's generated names (``FUN_82A75558``, ``thunk_FUN_...``) are kept as function
+  starts but never replace a real name.
 
 Point ``--symbols`` at the codegen output directory or at one of these files.
 """
@@ -13,6 +24,8 @@ Point ``--symbols`` at the codegen output directory or at one of these files.
 from __future__ import annotations
 
 import bisect
+import csv
+import io
 import re
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
@@ -22,6 +35,29 @@ from .formats import FuncStat, Key, Run, make_key
 _MAPPING_RE = re.compile(r"\{\s*(0x[0-9A-Fa-f]+)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}")
 _SETFUNC_RE = re.compile(r"SetFunction\(\s*(0x[0-9A-Fa-f]+)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
 _SOURCE_GLOBS = ("*_init.cpp", "*_register.cpp", "ppc_func_mapping.cpp", "symbols.tsv")
+
+# Ghidra export columns, compared lower-case with spaces and underscores removed.
+_ADDR_COLUMNS = ("location", "address", "entrypoint", "entry", "start", "startaddress", "addr", "va")
+_NAME_COLUMNS = ("name", "label", "symbol", "symbolname", "function", "functionname")
+_GHIDRA_GENERATED = re.compile(r"^(?:thunk_)?(?:FUN|SUB|LAB)_([0-9A-Fa-f]{8})$")
+_GHIDRA_ADDR = re.compile(r"^(?:[A-Za-z_][\w.]*:)?(?:0x)?([0-9A-Fa-f]{1,16})$")
+_IMPORT_SYMBOLS_LINE = re.compile(r"^\s*(\S+)\s+(?:0x)?([0-9A-Fa-f]{8})(?:\s+([fl]))?\s*$")
+
+
+def _column(header: List[str], wanted: Iterable[str]) -> Optional[int]:
+    keys = [h.strip().lower().replace(" ", "").replace("_", "") for h in header]
+    for w in wanted:
+        if w in keys:
+            return keys.index(w)
+    return None
+
+
+def _ghidra_address(text: str) -> Optional[int]:
+    m = _GHIDRA_ADDR.match(text.strip())
+    if not m:
+        return None
+    value = int(m.group(1), 16)
+    return value if 0 < value <= 0xFFFFFFFF else None
 
 
 class Symbols:
@@ -54,6 +90,65 @@ class Symbols:
                 self.add(int(parts[0], 16), parts[1].strip())
         return len(self.addr_to_name) - before
 
+    def add_ghidra_name(self, address: int, name: str) -> None:
+        name = name.strip()
+        if not name:
+            return
+        if _GHIDRA_GENERATED.match(name):
+            # A function start without a real name: generic, never overrides one.
+            self.add(address, f"sub_{address:08X}")
+        else:
+            self.add(address, name)
+
+    def add_ghidra_csv(self, text: str) -> int:
+        """Ghidra Symbol Table / Functions window CSV, or any CSV with address+name columns."""
+        before = len(self.addr_to_name)
+        rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+        if not rows:
+            return 0
+        header = rows[0]
+        a = _column(header, _ADDR_COLUMNS)
+        n = _column(header, _NAME_COLUMNS)
+        if a is None or n is None:
+            return 0
+        ns = _column(header, ("namespace", "parentnamespace"))
+        ty = _column(header, ("type", "symboltype"))
+        for row in rows[1:]:
+            if len(row) <= max(a, n):
+                continue
+            if ty is not None and ty < len(row) and row[ty].strip() and row[ty].strip().lower() != "function":
+                continue
+            address = _ghidra_address(row[a])
+            if address is None:
+                continue
+            name = row[n].strip()
+            if ns is not None and ns < len(row):
+                space = row[ns].strip()
+                if space and space.lower() not in ("global", "<global>") and not name.startswith(space + "::"):
+                    name = f"{space}::{name}"
+            self.add_ghidra_name(address, name)
+        return len(self.addr_to_name) - before
+
+    def add_import_symbols(self, text: str) -> int:
+        """Ghidra ImportSymbolsScript layout: ``name address [f|l]``; labels (l) are skipped."""
+        before = len(self.addr_to_name)
+        for line in text.splitlines():
+            if line.lstrip().startswith(("#", "//")):
+                continue
+            m = _IMPORT_SYMBOLS_LINE.match(line)
+            if m and m.group(3) != "l":
+                self.add_ghidra_name(int(m.group(2), 16), m.group(1))
+        return len(self.addr_to_name) - before
+
+    def add_file(self, path: Path) -> int:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        suffix = path.suffix.lower()
+        if suffix == ".csv":
+            return self.add_ghidra_csv(text)
+        if suffix == ".txt":
+            return self.add_text(text) + self.add_import_symbols(text)
+        return self.add_text(text)
+
     @classmethod
     def load(cls, paths: Iterable[Path]) -> "Symbols":
         sym = cls()
@@ -69,7 +164,7 @@ class Symbols:
             else:
                 raise FileNotFoundError(path)
             for f in files:
-                sym.add_text(f.read_text(encoding="utf-8", errors="replace"))
+                sym.add_file(f)
         return sym
 
     # ----------------------------------------------------------------- queries
