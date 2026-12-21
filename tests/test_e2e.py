@@ -92,6 +92,35 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.run_game(self.build("GOOD"), out, REXDIFF_DISABLE="1"), 0)
         self.assertFalse((out / "counts.tsv").exists())
 
+    @unittest.skipUnless(shutil.which("ninja"), "ReXGlue projects build with Ninja")
+    def test_rexglue_codegen_at_build_time(self):
+        # ReXGlue 0.15: no <project>_recompiled target on the first configure of a fresh tree.
+        bdir = self.tmp / "build_deferred"
+        cfg = subprocess.run(["cmake", "-S", str(ROOT / "tests" / "deferred"), "-B", str(bdir), "-G", "Ninja"],
+                             capture_output=True, text=True)
+        self.assertEqual(cfg.returncode, 0, cfg.stdout + cfg.stderr)
+        self.assertIn("does not exist yet (codegen has not run)", cfg.stdout)
+        build = subprocess.run(["cmake", "--build", str(bdir)], capture_output=True, text=True)
+        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+        self.assertIn("rexdiff: instrumenting deferred_recompiled", build.stdout)
+        out = self.tmp / "deferred"
+        self.assertEqual(self.run_game(bdir / "deferred_game", out), 0)
+        rc, text = cli("info", str(out), "-s", SYMS)
+        self.assertEqual(rc, 0)
+        self.assertIn("GameMain", text)
+
+    def test_missing_target_outside_rexglue_still_fails(self):
+        src = self.tmp / "missing_target"
+        src.mkdir()
+        (src / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.20)\nproject(m CXX)\n"
+            f'include("{(ROOT / "cmake" / "rexdiff.cmake").as_posix()}")\n'
+            "rexdiff_enable(nope_recompiled)\n")
+        cfg = subprocess.run(["cmake", "-S", str(src), "-B", str(src / "b")], capture_output=True, text=True)
+        self.assertNotEqual(cfg.returncode, 0)
+        self.assertIn("rexglue_setup_target()", cfg.stderr)
+        self.assertIn("does not exist.", cfg.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
