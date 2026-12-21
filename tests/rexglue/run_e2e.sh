@@ -52,6 +52,26 @@ cat >> "$proj/src/probe_hooks.cpp" <<EOF
 // Workaround for ReXGlue 0.15: calls to the entry point use sub_$entry, the definition is xstart.
 extern "C" REX_FUNC(sub_$entry) { xstart(ctx, base); }
 EOF
+# CI has no display or input device. TitleApp requires a window and input
+# (TitleApp::GetRequirements), so the probe app overrides that, which is the SDK's own hook for it.
+python3 - "$proj/src/main.cpp" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path).read()
+override = """
+  // rexdiff e2e: headless run, no window and no input device.
+  rex::AppSysRequirements GetRequirements() const override {
+    rex::AppSysRequirements needs = rex::app::TitleApp::GetRequirements();
+    needs.ui = false;
+    needs.input = false;
+    return needs;
+  }
+"""
+text, n = re.subn(r"(GetRecompiledModule\(\)\) \{\}\n)", lambda m: m.group(1) + override, text)
+if n != 1:
+    sys.exit(f"main.cpp: constructor line not found in {path}")
+open(path, "w").write(text)
+PY
 cat >> "$proj/CMakeLists.txt" <<EOF
 
 # rexdiff end-to-end test
