@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test of rexdiff against real ReXGlue output, with no game content:
-#   probe.c --xsdk--> default.xex --rexglue codegen--> C++ --clang + rexdiff--> native program,
+#   probe.c --xsdk--> default.xex (+ .pdata) --rexglue codegen--> C++ --clang + rexdiff--> native program,
 # run twice (normal, then with diverge.txt), then rexdiff seq/cov/info/tail on the two runs.
 #
 # Usage: run_e2e.sh <work-dir>
@@ -28,7 +28,10 @@ mkdir -p "$work/xex"
   -c "$here/probe.c" -o "$work/xex/probe.o"
 "${tc}gcc" -static -nostdlib -T "$xsdk/src/xsdk.ld" -o "$work/xex/probe.elf" "$work/xex/probe.o" \
   -Wl,--start-group -lstdc++ "$xsdk/build/libxsdk.a" -lc -lm -lgcc -Wl,--end-group
-python3 "$xsdk/tools/elf2xex.py" --title-name "rexdiff probe" "$work/xex/probe.elf" "$work/xex/default.xex"
+# xsdk's elf2xex, plus the .pdata exception directory that ReXGlue codegen requires and that
+# GCC does not emit (see xex_with_pdata.py).
+python3 "$here/xex_with_pdata.py" "$xsdk" "${tc}nm" "$work/xex/probe.elf" "$work/xex/default.xex" \
+  --title-name "rexdiff probe"
 ls -la "$work/xex/default.xex"
 
 step "2. ReXGlue project"
