@@ -96,25 +96,38 @@ gen=$(dirname "$(find . -name 'probe_init.cpp' -not -path './out/*' | head -1)")
 echo "program: $exe"
 echo "codegen: $gen ($(ls "$gen" | wc -l) files)"
 
-run() { # run <name> <seq-mode>
-  local out="$work/runs/$1"
+run() { # run <name> <seq-mode> [VAR=value...]
+  local name=$1 mode=$2
+  shift 2
+  local out="$work/runs/$name"
   rm -rf "$out"
   mkdir -p "$out"
-  echo "-- run $1 (REXDIFF_SEQ=$2)"
+  echo "-- run $name (REXDIFF_SEQ=$mode${*:+ $*})"
   set +e
-  REXDIFF_OUT="$out" REXDIFF_SEQ="$2" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  env REXDIFF_OUT="$out" REXDIFF_SEQ="$mode" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$@" \
     timeout 180 "$exe" --title.game_root=assets --gpu.driver=null --ui.sdl.video_driver=dummy \
     --kernel.headless=true > "$out.log" 2>&1
   local rc=$?
   set -e
   echo "   exit code $rc"
   grep -a 'probe:' "$out.log" | head -5 || true
-  tail -5 "$out.log"
+  if [ $rc -eq 0 ]; then
+    tail -5 "$out.log"
+  else
+    # The first error lines and the crash report say why; the end is mostly the backtrace.
+    grep -a -n -m 20 -E ' E |error|fatal|assert|abort|unimplemented|crash|signal' "$out.log" || true
+    sed -n '/crash report/,/end of crash report/p' "$out.log" | head -60
+    tail -25 "$out.log"
+  fi
   ls "$out"
+  return 0
 }
 
 step "4. run normal, then diverged"
 rm -f assets/diverge.txt
+# Baseline with the instrumentation switched off at run time: tells a rexdiff fault from a
+# runtime or title one.
+run baseline head REXDIFF_DISABLE=1
 run good head
 touch assets/diverge.txt
 run broken head
