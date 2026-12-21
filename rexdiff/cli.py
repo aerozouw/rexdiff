@@ -9,6 +9,7 @@ from typing import List, Optional
 
 from . import __version__, analysis, report
 from .formats import FormatError, Run, load_run
+from .regions import Regions
 from .symbols import Namer, Symbols, resolve_run
 
 
@@ -19,6 +20,16 @@ def _symbols(paths: Optional[List[str]]) -> Optional[Symbols]:
     if not len(sym):
         print(f"rexdiff: warning: no symbols found in {', '.join(paths)}", file=sys.stderr)
     return sym
+
+
+def _regions(args) -> Optional[Regions]:
+    paths = getattr(args, "regions", None)
+    if not paths:
+        return None
+    reg = Regions.load(Path(p) for p in paths)
+    if not len(reg):
+        print(f"rexdiff: warning: no regions found in {', '.join(paths)}", file=sys.stderr)
+    return reg
 
 
 def _load(path: str, kind: str, sym: Optional[Symbols]) -> Run:
@@ -39,7 +50,7 @@ def cmd_cov(args) -> int:
     sym = _symbols(args.symbols)
     ref = _load(args.reference, args.ref_kind, sym)
     target = _load(args.target, args.target_kind, sym)
-    namer = Namer(sym, ref, target)
+    namer = Namer(sym, ref, target, regions=_regions(args))
     rep = analysis.coverage(ref, target, namer, min_calls=args.min_calls)
     if args.json:
         _write(report.dumps(report.coverage_json(rep, namer)), args.json)
@@ -54,7 +65,7 @@ def cmd_seq(args) -> int:
     sym = _symbols(args.symbols)
     ref = _load(args.reference, "auto", sym)
     target = _load(args.target, "auto", sym)
-    namer = Namer(sym, ref, target)
+    namer = Namer(sym, ref, target, regions=_regions(args))
     rep = analysis.divergence(
         ref, target, compare_args=args.args, window=args.window, anchor=args.anchor,
         max_divergences=args.max,
@@ -71,7 +82,7 @@ def cmd_seq(args) -> int:
 def cmd_tail(args) -> int:
     sym = _symbols(args.symbols)
     run = _load(args.run, "auto", sym)
-    namer = Namer(sym, run)
+    namer = Namer(sym, run, regions=_regions(args))
     threads = analysis.tail(run, args.count)
     if args.thread is not None:
         threads = [t for t in threads if t.tidx == args.thread]
@@ -82,7 +93,8 @@ def cmd_tail(args) -> int:
 def cmd_info(args) -> int:
     sym = _symbols(args.symbols)
     run = _load(args.run, args.kind, sym)
-    namer = Namer(sym, run) if sym else None
+    reg = _regions(args)
+    namer = Namer(sym, run, regions=reg) if sym or reg else None
     calls = sum(s.calls for s in run.funcs.values())
     ran = sum(1 for s in run.funcs.values() if s.calls)
     print(f"run        : {run.label}")
@@ -119,7 +131,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"rexdiff {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
+    def regions(sp):
+        sp.add_argument("-r", "--regions", action="append", metavar="FILE",
+                        help="address ranges to label functions with (CSV start,end,label or "
+                             "text 'START-END LABEL'), e.g. a .text map from reverse engineering (repeatable)")
+
     def common(sp, symbols=True):
+        regions(sp)
         if symbols:
             sp.add_argument("-s", "--symbols", action="append", metavar="PATH",
                             help="codegen output dir, <project>_init.cpp, ppc_func_mapping.cpp, symbols.tsv, or a Ghidra .csv/.txt export (repeatable)")
@@ -156,6 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("-n", "--count", type=int, default=30)
     t.add_argument("-t", "--thread", type=int, help="only this thread index")
     t.add_argument("-s", "--symbols", action="append", metavar="PATH")
+    regions(t)
     t.set_defaults(func=cmd_tail)
 
     i = sub.add_parser("info", help="summary of one run")
@@ -164,6 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--top", type=int, default=10)
     i.add_argument("-s", "--symbols", action="append", metavar="PATH",
                    help="codegen output dir, symbols.tsv or a Ghidra export, for names (repeatable)")
+    regions(i)
     i.set_defaults(func=cmd_info)
 
     y = sub.add_parser("symbols", help="extract an address/name table from recompiler output")
