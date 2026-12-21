@@ -11,6 +11,9 @@ and adds two things around it:
   no prologue count), the layout ReXGlue decodes in include/rex/ppc/image.h;
 * the PE exception data directory pointing at it (RVA from the image base, size in bytes).
 
+xsdk's kernel/XAM import thunks (named in imports/imports.txt) hold import records, not code, and
+get no entry.
+
     python xex_with_pdata.py XSDK NM ELF XEX [elf2xex options...]
 
 XSDK is an xsdk checkout, NM the cross toolchain's nm (powerpc-xsdk-elf-nm).
@@ -28,12 +31,21 @@ IMAGE_DIRECTORY_ENTRY_EXCEPTION = 3
 TYPE_NO_HANDLER = 1
 
 
-def functions(nm: str, elf: str):
+def import_names(xsdk: str) -> set:
+    names = set()
+    for line in (Path(xsdk) / "imports" / "imports.txt").read_text().splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) >= 3:
+            names.add(fields[2])
+    return names
+
+
+def functions(nm: str, elf: str, skip: set):
     out = subprocess.run([nm, "-S", "--defined-only", elf], check=True, capture_output=True, text=True).stdout
     found = {}
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 4 and parts[2] in ("T", "t", "W"):
+        if len(parts) == 4 and parts[2] in ("T", "t", "W") and parts[3] not in skip:
             address, size = int(parts[0], 16), int(parts[1], 16)
             if size >= 4 and address not in found:
                 found[address] = size
@@ -49,7 +61,7 @@ def main() -> int:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    funcs = functions(nm, elf)
+    funcs = functions(nm, elf, import_names(xsdk))
     table = b"".join(struct.pack(">II", a, (TYPE_NO_HANDLER << 30) | ((size // 4) << 8)) for a, size in funcs)
     placed = {}
 

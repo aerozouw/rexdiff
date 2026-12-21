@@ -4,9 +4,11 @@ A GCC-built homebrew XEX has no .pdata, so ReXGlue codegen finds only the functi
 through direct calls. Thread entries and other functions reached through pointers stay unknown.
 The ELF's symbol table has every function start, size and name, so this lists them all.
 
-    python functions_from_elf.py NM ELF >> project_manifest.toml
+    python functions_from_elf.py NM ELF [IMPORTS] >> project_manifest.toml
 
-NM is the cross toolchain's nm (powerpc-xsdk-elf-nm).
+NM is the cross toolchain's nm (powerpc-xsdk-elf-nm). IMPORTS is xsdk's imports/imports.txt: the
+kernel and XAM import thunks xsdk generates are named after those imports and hold import records,
+not code. ReXGlue resolves them as imports from the XEX import table, so they are left out here.
 """
 
 import re
@@ -14,11 +16,21 @@ import subprocess
 import sys
 
 
+def import_names(path: str) -> set:
+    names = set()
+    for line in open(path, encoding="utf-8"):
+        fields = line.split("#", 1)[0].split()
+        if len(fields) >= 3:
+            names.add(fields[2])
+    return names
+
+
 def main() -> int:
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         print(__doc__, file=sys.stderr)
         return 2
-    nm, elf = sys.argv[1:]
+    nm, elf = sys.argv[1:3]
+    imports = import_names(sys.argv[3]) if len(sys.argv) == 4 else set()
     out = subprocess.run([nm, "-S", "--defined-only", elf], check=True, capture_output=True, text=True).stdout
     seen = {}
     for line in out.splitlines():
@@ -26,7 +38,7 @@ def main() -> int:
         if len(parts) != 4 or parts[2] not in ("T", "t", "W"):
             continue
         address, size, name = int(parts[0], 16), int(parts[1], 16), parts[3]
-        if size == 0 or address in seen:
+        if size == 0 or address in seen or name in imports:
             continue
         # ReXGlue names become C++ identifiers. The guest_ prefix keeps names such as main or memcpy
         # from clashing with the host's.

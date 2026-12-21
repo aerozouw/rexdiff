@@ -40,7 +40,8 @@ rm -rf "$proj"
 rexglue init --project-name probe --project-root "$proj"
 mkdir -p "$proj/assets"
 cp "$work/xex/default.xex" "$proj/assets/default.xex"
-python3 "$here/functions_from_elf.py" "${tc}nm" "$work/xex/probe.elf" >> "$proj/probe_manifest.toml"
+python3 "$here/functions_from_elf.py" "${tc}nm" "$work/xex/probe.elf" "$xsdk/imports/imports.txt" \
+  >> "$proj/probe_manifest.toml"
 cat >> "$proj/CMakeLists.txt" <<EOF
 
 # rexdiff end-to-end test
