@@ -36,7 +36,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/xsdk-gcc
-          key: xsdk-gcc-${{ env.XSDK_COMMIT }}
+          key: xsdk-gcc-${{ env.XSDK_COMMIT }}-nojt
 
       - name: Install build packages
         if: steps.cache.outputs.cache-hit != 'true'
@@ -51,8 +51,14 @@ jobs:
           git -C xsdk fetch -q --depth 1 https://github.com/xenosworks/xsdk.git "$XSDK_COMMIT"
           git -C xsdk checkout -q FETCH_HEAD
 
+      # newlib, libgcc and libstdc++ without jump tables: GCC's PowerPC switch tables hold
+      # table-relative offsets (lwzx, add, mtctr, bctr), which ReXGlue 0.15 reads as absolute
+      # addresses, so a switch becomes a call to an unregistered address at run time.
       - name: Build toolchain
         if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          CFLAGS_FOR_TARGET: -g -O2 -fno-jump-tables
+          CXXFLAGS_FOR_TARGET: -g -O2 -fno-jump-tables
         run: PREFIX=$HOME/xsdk-gcc WORK=$RUNNER_TEMP/xsdk-gcc-work JOBS=$(nproc) bash xsdk/tools/toolchain/build.sh
 
       - name: Keep toolchain logs
@@ -134,7 +140,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/xsdk-gcc
-          key: xsdk-gcc-${{ env.XSDK_COMMIT }}
+          key: xsdk-gcc-${{ env.XSDK_COMMIT }}-nojt
           fail-on-cache-miss: true
 
       - name: Restore ReXGlue
@@ -149,12 +155,22 @@ jobs:
           git init -q xsdk
           git -C xsdk fetch -q --depth 1 https://github.com/xenosworks/xsdk.git "$XSDK_COMMIT"
           git -C xsdk checkout -q FETCH_HEAD
-          make -C xsdk -j$(nproc) TOOLCHAIN=$HOME/xsdk-gcc/bin/powerpc-xsdk-elf- build/libxsdk.a
+          # The same for libxsdk and the probe: a toolchain prefix whose gcc and g++ add -fno-jump-tables.
+          mkdir -p "$RUNNER_TEMP/xsdk-nojt/bin"
+          for tool in $HOME/xsdk-gcc/bin/powerpc-xsdk-elf-*; do
+            name=$(basename "$tool")
+            case "$name" in
+              *-gcc|*-g++|*-c++) printf '#!/bin/sh\nexec "%s" -fno-jump-tables "$@"\n' "$tool" > "$RUNNER_TEMP/xsdk-nojt/bin/$name"
+                                 chmod +x "$RUNNER_TEMP/xsdk-nojt/bin/$name" ;;
+              *) ln -s "$tool" "$RUNNER_TEMP/xsdk-nojt/bin/$name" ;;
+            esac
+          done
+          make -C xsdk -j$(nproc) TOOLCHAIN=$RUNNER_TEMP/xsdk-nojt/bin/powerpc-xsdk-elf- build/libxsdk.a
 
       - name: End-to-end test
         env:
           XSDK: ${{ github.workspace }}/xsdk
-          XSDK_GCC: /home/runner/xsdk-gcc
+          XSDK_GCC: ${{ runner.temp }}/xsdk-nojt
           REXGLUE: /home/runner/rexglue
         run: bash rexdiff/tests/rexglue/run_e2e.sh "$RUNNER_TEMP/e2e"
 
