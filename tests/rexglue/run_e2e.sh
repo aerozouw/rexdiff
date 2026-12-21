@@ -115,9 +115,10 @@ run() { # run <name> <seq-mode> [VAR=value...]
     tail -5 "$out.log"
   else
     # The first error lines and the crash report say why; the end is mostly the backtrace.
-    grep -a -n -m 20 -E ' E |error|fatal|assert|abort|unimplemented|crash|signal' "$out.log" || true
-    sed -n '/crash report/,/end of crash report/p' "$out.log" | head -60
-    tail -25 "$out.log"
+    # What the runtime logged before failing, then the top of the crash report.
+    sed -n '1,/crash report/p' "$out.log" | tail -40
+    sed -n '/crash report/,/end of crash report/p' "$out.log" | sed -n '2,4p'
+    tail -5 "$out.log"
   fi
   ls "$out"
   return 0
